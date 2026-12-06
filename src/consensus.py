@@ -5,7 +5,18 @@ Pure functions: no file I/O and no printing. Step 14 (scripts/14_consensus_scori
 writes the files; step 18b imports the same functions to apply the anchors it ships and to check
 that they still match the weights it ships, so the pipeline and the shipped model cannot drift apart.
 
-The idea. A sub-model's `rank` is a position against a fixed library of 50,000 drug-like
+The raw consensus (since 2026-12-06; docs/2026-12-06_consensus_lift_logn.md). For compound i and
+sub-model j with rank r_ij:
+
+    w_ij  = lift_j * log10(1 + n_j) * sqrt(r_ij),     lift_j = ln(auprc_mean_j / baseline_auprc_mean_j) (>= LIFT_CLIP)
+    raw_i = sum_j w_ij * r_ij / (sum_j w_ij + 1e-12)
+
+lift is how much better than random the sub-model finds actives, log10(1 + n) weighs the evidence by
+training-set size without letting one very large screen dominate, and sqrt(r) in the weight gives a
+sub-model somewhat more say on the compounds it ranks high (a mild soft maximum). It replaced the mean of seven quality weights and
+the cutoff ramp w7 used up to the 3.9.2 refresh. The unweighted consensus (plain mean) is unchanged.
+
+The scale. A sub-model's `rank` is a position against a fixed library of 50,000 drug-like
 molecules: rank 0.65 means "beats 99% of that library". The consensus is a weighted MEAN of several
 such positions, which is not itself a position against anything. So we place it on the same scale
 the same way: compute the consensus of the 50,000 reference molecules, read where it sits at the
@@ -37,6 +48,11 @@ from lazyqsar.utils.ranking import (
     reference_anchor_table,
 )
 
+from default import LIFT_CLIP
+
+# Recorded in anchors.json and in the weights fingerprint, so anchors built with another formula are refused.
+CONSENSUS_FORMULA = "lift*log10(1+n)*sqrt(r)"
+
 ANCHOR_PERCENTILES = [float(q) for q, _ in TAIL_ANCHORS]   # [50, 90, 99, 99.9]
 ANCHOR_RANKS       = [float(r) for _, r in TAIL_ANCHORS]   # [0.25, 0.50, 0.65, 0.75]
 
@@ -53,42 +69,37 @@ if DECISION_RANK != 0.65 or ANCHOR_PERCENTILES != [50.0, 90.0, 99.0, 99.9] \
 
 
 # ---------------------------------------------------------------------------------------------
-# The consensus itself (the recipe of the previous step 14, unchanged)
+# The consensus itself
 # ---------------------------------------------------------------------------------------------
 
-def compute_w7(ranks: np.ndarray, cutoffs: np.ndarray) -> np.ndarray:
-    """Per-molecule weight: 0 at or below the model's decision cutoff, rising linearly to 1 at rank 1."""
-    c = np.clip(cutoffs[np.newaxis, :], 0.0, 1.0 - 1e-9)
-    return np.where(ranks <= c, 0.0, (ranks - c) / (1.0 - c))
+def model_lift(auprc_mean, baseline_auprc_mean) -> np.ndarray:
+    """AUPRC lift per sub-model: ln(auprc_mean / baseline_auprc_mean), clipped below at LIFT_CLIP.
 
-
-def weighted_consensus(ranks: np.ndarray, w_quality: np.ndarray, cutoffs: np.ndarray,
-                       w_weights: np.ndarray) -> np.ndarray:
-    """Quality-weighted mean of the sub-models' ranks, one value per molecule.
-
-    ranks     : (n_molecules, n_models)    each model's rank for each molecule
-    w_quality : (n_models, n_quality)      model-level weights (QUALITY_WEIGHT_COLS in default.py)
-    cutoffs   : (n_models,)                each model's decision_cutoff_rank
-    w_weights : (n_quality + 1,)           how the quality weights and w7 combine (all ones = equal)
-
-    weight[i, m] = average(quality weights of m, w7[i, m], weights=w_weights)
-    consensus[i] = sum_m(ranks[i, m] * weight[i, m]) / sum_m(weight[i, m])
-
-    A molecule whose weights are all zero (every model at or below its cutoff, and every quality
-    weight zero) falls back to the plain mean instead of 0/0.
+    Computed from the report columns as stored (4 decimals) and not rounded, so step 14 and the
+    shipped consensus.py, which read the same columns, get identical weights.
     """
-    n, m = ranks.shape
-    w_all = np.empty((n, m, len(w_weights)))
-    w_all[:, :, :-1] = w_quality[np.newaxis, :, :]       # same for every molecule, broadcast
-    w_all[:, :, -1] = compute_w7(ranks, cutoffs)          # depends on the molecule
-    w = np.average(w_all, axis=-1, weights=w_weights)     # (n, m)
-    denom = w.sum(axis=1)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        score = (ranks * w).sum(axis=1) / denom
-    zero = denom == 0.0
-    if zero.any():
-        score[zero] = ranks[zero].mean(axis=1)
-    return score
+    ratio = np.asarray(auprc_mean, dtype=float) / np.asarray(baseline_auprc_mean, dtype=float)
+    return np.maximum(np.log(ratio), LIFT_CLIP)
+
+
+def model_weights(auprc_mean, baseline_auprc_mean, n_compounds) -> np.ndarray:
+    """Model-level part of the consensus weight: lift * log10(1 + n_compounds), one value per sub-model."""
+    return model_lift(auprc_mean, baseline_auprc_mean) * np.log10(1.0 + np.asarray(n_compounds, dtype=float))
+
+
+def weighted_consensus(ranks: np.ndarray, a: np.ndarray) -> np.ndarray:
+    """Raw consensus of the sub-models' ranks, one value per molecule.
+
+    ranks : (n_molecules, n_models)   each model's rank for each molecule
+    a     : (n_models,)               model_weights() of each model (lift * log10(1 + n))
+
+    w[i, m]      = a[m] * sqrt(ranks[i, m])
+    consensus[i] = sum_m(w[i, m] * ranks[i, m]) / (sum_m(w[i, m]) + 1e-12)
+
+    The 1e-12 only guards 0/0: a molecule ranked 0 by every model gets 0.
+    """
+    w = np.asarray(a, dtype=float)[np.newaxis, :] * np.sqrt(ranks)
+    return (w * ranks).sum(axis=1) / (w.sum(axis=1) + 1e-12)
 
 
 def plain_consensus(ranks: np.ndarray) -> np.ndarray:
@@ -187,20 +198,24 @@ def anchor_standard_errors(raw_reference: np.ndarray, boot_idx: np.ndarray, chun
 # Fingerprints: detect anchors that no longer match the weights they were built with
 # ---------------------------------------------------------------------------------------------
 
-def weights_fingerprint(models, weight_cols, w_quality, cutoffs, w_weights) -> str:
+def weights_fingerprint(models, input_cols, inputs, lift_clip=LIFT_CLIP) -> str:
     """SHA-256 of everything the consensus weights depend on.
 
+    models     : the sub-models, in order
+    input_cols : CONSENSUS_WEIGHT_INPUTS (default.py)
+    inputs     : (n_models, len(input_cols)) their values, as read from the reports
+
     Anchors describe the consensus of ONE set of models under ONE set of weights. If a model is
-    retrained, or 10a is re-run with different weights, the anchors are stale. Step 14 stores this
+    retrained, or 10a is re-run with different values, the anchors are stale. Step 14 stores this
     in the anchors JSON; step 18b recomputes it from the reports.csv it is about to ship and
     refuses to ship on a mismatch.
     """
     payload = {
+        "formula": CONSENSUS_FORMULA,
         "models": list(models),
-        "weight_cols": list(weight_cols),
-        "w_quality": [[float(v) for v in row] for row in np.asarray(w_quality, dtype=float)],
-        "cutoffs": [float(v) for v in np.asarray(cutoffs, dtype=float)],
-        "w_weights": [float(v) for v in np.asarray(w_weights, dtype=float)],
+        "input_cols": list(input_cols),
+        "inputs": [[float(v) for v in row] for row in np.asarray(inputs, dtype=float)],
+        "lift_clip": float(lift_clip),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 

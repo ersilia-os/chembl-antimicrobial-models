@@ -18,7 +18,7 @@ Outputs per pathogen in output/17_quality_checks/{pathogen}/:
                              | inactive_label_conflict | n_drugbank_overlap
   model_summary.csv        — one row per model (kept + discarded)
                              name | model_name | n_compounds | n_positives | auroc_mean | auroc_std
-                             | final_weight | fold_unstable | low_weight | discarded
+                             | consensus_weight_share | fold_unstable | discarded
 
 Top-level output:
   output/17_quality_checks/summary.csv — one row per pathogen
@@ -28,7 +28,6 @@ Quality flags:
   added_inactive_overlap  — an added negative also appears as a real (original) inactive
   in_drugbank             — training compound appears in DrugBank screening set
   fold_unstable       — model auroc_std > FOLD_UNSTABLE_AUROC_STD (src/default.py)
-  low_weight          — model final_weight < LOW_WEIGHT_THRESHOLD (src/default.py)
   discarded           — model excluded by MIN_AUROC filter in script 10
 
 Usage:
@@ -48,7 +47,7 @@ from tqdm import tqdm
 
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
-from default import FOLD_UNSTABLE_AUROC_STD, LOW_WEIGHT_THRESHOLD
+from default import FOLD_UNSTABLE_AUROC_STD
 
 REPO_ROOT      = os.path.abspath(os.path.join(root, ".."))
 DATASETS_DIR   = os.path.join(REPO_ROOT, "output", "07_datasets")
@@ -262,8 +261,13 @@ def build_model_summary(
     reports_df: pd.DataFrame,
     discarded_df: pd.DataFrame,
 ) -> pd.DataFrame:
-    """One row per model (kept and discarded) with fold-stability and weight flags."""
-    keep_cols = ["name", "model_name", "n_compounds", "n_positives", "auroc_mean", "auroc_std", "final_weight"]
+    """One row per model (kept and discarded) with its consensus weight share and fold-stability flag.
+
+    consensus_weight_share (10a) is informative only: lift * log10(1 + n) has no natural floor, so no
+    low-weight flag is derived from it (the old low_weight flag on final_weight was dropped).
+    """
+    keep_cols = ["name", "model_name", "n_compounds", "n_positives", "auroc_mean", "auroc_std",
+                 "consensus_weight_share"]
 
     if not reports_df.empty:
         kept = reports_df[reports_df["pathogen"] == pathogen][keep_cols].copy()
@@ -271,7 +275,6 @@ def build_model_summary(
         kept = pd.DataFrame(columns=keep_cols)
 
     kept["fold_unstable"] = kept["auroc_std"] > FOLD_UNSTABLE_AUROC_STD
-    kept["low_weight"]    = kept["final_weight"] < LOW_WEIGHT_THRESHOLD
     kept["discarded"]     = False
 
     if not discarded_df.empty:
@@ -281,11 +284,10 @@ def build_model_summary(
             for col in [c for c in keep_cols if c not in disc.columns]:
                 disc[col] = float("nan")
             disc["fold_unstable"] = False
-            disc["low_weight"]    = False
             disc["discarded"]     = True
             kept = pd.concat([kept[kept.columns], disc[kept.columns]], ignore_index=True)
 
-    return kept.round({"auroc_mean": 4, "auroc_std": 4, "final_weight": 4})
+    return kept.round({"auroc_mean": 4, "auroc_std": 4, "consensus_weight_share": 4})
 
 
 def run(
@@ -319,7 +321,6 @@ def run(
     n_models         = int((ms_df["discarded"] == False).sum())
     n_discarded      = int(ms_df["discarded"].sum())
     n_fold_unstable  = int(ms_df["fold_unstable"].sum())
-    n_low_weight     = int(ms_df["low_weight"].sum())
     auroc_vals       = ms_df.loc[ms_df["discarded"] == False, "auroc_mean"].dropna()
     auroc_median     = round(float(auroc_vals.median()), 4) if len(auroc_vals) > 0 else float("nan")
     meta_p           = meta_df[meta_df["pathogen"] == pathogen]
@@ -329,7 +330,7 @@ def run(
         f"[{pathogen}]  compounds={len(df_nd)}  actives={int(df_nd['n_active'].gt(0).sum())}  "
         f"added_negatives={n_added_total}  drugbank_overlap={n_db_overlap}  label_conflicts={n_label_conflict}  |  "
         f"models={n_models}  discarded={n_discarded}  auroc_median={auroc_median}  "
-        f"fold_unstable={n_fold_unstable}  low_weight={n_low_weight}"
+        f"fold_unstable={n_fold_unstable}"
     )
 
     return {
@@ -345,7 +346,6 @@ def run(
         "n_discarded":        n_discarded,
         "auroc_median":       auroc_median,
         "n_fold_unstable":    n_fold_unstable,
-        "n_low_weight":       n_low_weight,
     }
 
 

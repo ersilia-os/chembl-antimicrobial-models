@@ -6,10 +6,10 @@ N_FOLDS folds are present, and applies a mean AUROC ≥ MIN_AUROC filter. A data
 trainable but has no report, a report whose folds are not exactly 0..N_FOLDS-1, or a NaN mean
 AUROC stops the script with an error: it means a training run failed or is unfinished, and it
 must not turn into a silent discard. Writes to output/10_reports/:
-  - 10_reports.csv          — one row per retained dataset with aggregated metrics + weights,
-                              plus the model's screening_auc and sensitivity_at_cutoff (LazyQSAR
-                              >= 3.6 out-of-fold diagnostics). screening_auc feeds the w_screen
-                              weight; sensitivity_at_cutoff is reported only.
+  - 10_reports.csv          — one row per retained dataset with aggregated metrics, the
+                              consensus weight, and the model's screening_auc and
+                              sensitivity_at_cutoff (LazyQSAR >= 3.6 out-of-fold diagnostics,
+                              reported only).
   - 10_discarded_models.csv — datasets dropped: mean AUROC below the threshold, or untrainable
                               (a class with fewer than N_FOLDS members, so step 09 skipped it)
 
@@ -23,28 +23,18 @@ would grow it), ambiguous (accepted datasets already disagree amongst themselves
 (accepted label agrees with the discarded dataset's own label), conflict (accepted label
 disagrees). Invariant: lost + ambiguous + concordant + conflict == compounds.
 
-Quality weight = mean of seven 0–1 components (the baselines are clamped away from 0 and 1,
-so a degenerate prevalence cannot give inf/NaN):
-  w1 real negatives    — 1 − (added_negatives + added_decoys) / n_negatives
-                          (penalises negatives borrowed from other assays / decoy fallback)
-  w2 mean CV AUROC     — 0 at ≤W_AUROC_FLOOR (0.7), linear to 1 at 1.0
-  w3 AUPRC enrichment  — absolute excess + fold enrichment over prevalence
-  w4 BEDROC enrichment — absolute excess + fold enrichment over random
-                          (the fold term is capped by the baseline: at prevalence 0.5 it cannot
-                          exceed 2x, so a dataset balanced with added negatives scores lower on
-                          w3 and w4, besides w1. Kept deliberately, see scripts/README.md.)
-  w5 total compounds   — piecewise linear
-  w6 total actives      — piecewise linear
-  w_screen screening AUC — 0 at ≤W_SCREEN_FLOOR (0.7), linear to 1 at 1.0 (LazyQSAR >= 3.6: probability that an
-                          out-of-fold active outranks a molecule of the fixed 50K drug-like
-                          reference library). A model without it is an error, not a blank.
-(The old flat dataset-type weight was removed and the rest renumbered.) A per-compound
-weight w7 — the decision-cutoff ramp — is added only in the consensus (step 14); it is
-unrelated to w_screen.
-final_normalized_weight rescales final_weight within each pathogen to sum to 100.
+Consensus weight (decided 2026-12-06, docs/2026-12-06_consensus_lift_logn.md), per dataset:
+  lift                   — ln(auprc_mean / baseline_auprc_mean), clipped below at LIFT_CLIP (0.01):
+                           how much better than random the model finds actives
+  consensus_weight       — lift * log10(1 + n_compounds): the model-level part of the consensus
+                           weight. Step 14 multiplies it by the square root of each compound's rank (w = lift * log10(1 + n) * sqrt(r)).
+  consensus_weight_share — consensus_weight rescaled within each pathogen to sum to 100
+Both are computed with src/consensus.py, the same functions step 14 and the Hub model use. They
+replace the seven quality weights w1–w6, w_screen and their mean final_weight, which the consensus
+used up to the 3.9.2 refresh.
 
 --pathogens restricts the run to the given pathogen codes (e.g. while other pathogens are still
-training). Weights are computed per dataset and normalized within each pathogen, so a pathogen's
+training). Weights are computed per dataset and shared out within each pathogen, so a pathogen's
 rows are identical whether it is aggregated alone or with the rest. Both output files then hold
 only those pathogens; run again without the option, once every model is trained, to rewrite them
 in full.
@@ -73,10 +63,15 @@ from default import (  # noqa: E402
     DESCRIPTORS,
     MIN_AUROC,
     N_FOLDS,
-    QUALITY_WEIGHT_COLS,
-    W_AUROC_FLOOR,
-    W_SCREEN_FLOOR,
 )
+
+# src/consensus.py imports LazyQSAR, which reads these when it is imported (where the reference
+# bundle is cached): the same redirection as steps 08, 09, 12 and 14. Nothing is downloaded here.
+os.environ["HOME"] = os.path.join(REPO_ROOT, "output", "08_weights")
+os.environ["LAZYQSAR_HOME"] = os.path.join(REPO_ROOT, "output", "08_weights", ".lazyqsar")
+os.environ.setdefault("LAZYQSAR_REFERENCE_OFFLINE", "1")
+
+import consensus as cs  # src/consensus.py
 
 METADATA_PATH  = os.path.join(REPO_ROOT, "output", "07_datasets", "07_datasets_metadata.csv")
 DATASETS_DIR   = os.path.join(REPO_ROOT, "output", "07_datasets")
@@ -142,91 +137,12 @@ def _overlap_stats(pathogen: str, name: str, space: dict) -> dict:
     }
 
 
-def _piecewise_linear(x: float, knots: list[tuple[float, float]]) -> float:
-    if x <= knots[0][0]:
-        return knots[0][1]
-    if x >= knots[-1][0]:
-        return knots[-1][1]
-    for (x0, y0), (x1, y1) in zip(knots, knots[1:]):
-        if x0 <= x <= x1:
-            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
-    return knots[-1][1]
-
-
-# Quality weights w1..w6 and w_screen (QUALITY_WEIGHT_COLS in src/default.py), each 0–1;
-# final_weight = their mean. The old flat dataset-type weight was removed and the rest
-# renumbered (w1 = real-negative fraction, …).
-
-def _w_real_neg(df: pd.DataFrame, n_added: int) -> float:
-    """w1 — fraction of the negative class that is original data (not added from other
-    assays or decoy fallback): 1 − n_added / n_negatives. 1.0 when nothing was added."""
-    n_negatives = int(df["compounds_test"].sum()) - int(df["positives_test"].sum())
-    if n_negatives <= 0:
-        return 0.0
-    return round(float(np.clip(1.0 - n_added / n_negatives, 0.0, 1.0)), 4)
-
-
-def _ramp(x: float, floor: float) -> float:
-    """0 at or below *floor*, linear to 1 at 1.0."""
-    return float(np.clip((x - floor) / (1.0 - floor), 0.0, 1.0))
-
-
-def _w_auroc(df: pd.DataFrame) -> float:
-    """w2 — mean CV AUROC: 0 at ≤ W_AUROC_FLOOR, linear to 1 at 1.0."""
-    return round(_ramp(df["auroc"].mean(), W_AUROC_FLOOR), 4)
-
-
-def _enrichment_weight(value: float, baseline: float) -> float:
-    """Two equal sub-scores (each 0–0.5, total 0–1):
-      c1: absolute excess — 0 when value=baseline, 0.5 when value=1
-      c2: fold enrichment — 0 at ≤1×, 0.5 at ≥10× over baseline
-    Baseline is clamped to (0, 1) so degenerate prevalence can't produce inf/NaN."""
-    baseline = float(min(max(baseline, 1e-9), 1.0 - 1e-9))
-    c1 = 0.5 * float(np.clip((value - baseline) / (1.0 - baseline), 0.0, 1.0))
-    c2 = 0.5 * float(np.clip((value / baseline - 1.0) / 9.0, 0.0, 1.0))
-    return round(c1 + c2, 4)
-
-
-def _w_auprc(df: pd.DataFrame) -> float:
-    """w3 — AUPRC: absolute-excess (0–0.5) + fold-enrichment (0–0.5) over prevalence baseline."""
-    return _enrichment_weight(df["auprc"].mean(), df["baseline_auprc"].mean())
-
-
-def _w_bedroc(df: pd.DataFrame) -> float:
-    """w4 — BEDROC: absolute-excess (0–0.5) + fold-enrichment (0–0.5) over random baseline."""
-    return _enrichment_weight(df["bedroc"].mean(), df["baseline_bedroc"].mean())
-
-
-_W_COMPOUNDS_KNOTS = [(100, 0.0), (1_000, 0.25), (10_000, 0.5), (100_000, 1.0)]
-
-
-def _w_compounds(df: pd.DataFrame) -> float:
-    """w5 — total compound count: piecewise linear from <100 → 0 to ≥100k → 1."""
-    n = int(df["compounds_test"].sum())
-    return round(_piecewise_linear(n, _W_COMPOUNDS_KNOTS), 4)
-
-
-_W_ACTIVES_KNOTS = [(50, 0.0), (250, 0.25), (1_000, 0.5), (10_000, 1.0)]
-
-
-def _w_actives(df: pd.DataFrame) -> float:
-    """w6 — total active count: piecewise linear from <50 → 0 to ≥10k → 1."""
-    n = int(df["positives_test"].sum())
-    return round(_piecewise_linear(n, _W_ACTIVES_KNOTS), 4)
-
-
-def _w_screen(screening_auc: float) -> float:
-    """w_screen — screening AUC (out-of-fold actives vs the fixed reference library): 0 at
-    ≤ W_SCREEN_FLOOR, linear to 1 at 1.0. Same shape as w2."""
-    return round(_ramp(screening_auc, W_SCREEN_FLOOR), 4)
-
-
 def _load_model_meta(model_dir: str, pathogen: str, name: str) -> dict:
     """The model's metadata.json, which every retained dataset must have.
 
     A report is written when cross-validation ends, before the final fit, so a dataset can
-    have one without a model. w_screen is part of final_weight and the cutoff is read from
-    the model, so there is nothing to fall back to: stop instead of writing blanks.
+    have one without a model. The cutoff and the screening AUC are read from the model, so
+    there is nothing to fall back to: stop instead of writing blanks.
     """
     meta_path = os.path.join(model_dir, "metadata.json")
     if not os.path.exists(meta_path):
@@ -239,7 +155,7 @@ def _load_model_meta(model_dir: str, pathogen: str, name: str) -> dict:
     if screening_auc is None or not np.isfinite(screening_auc):
         raise ValueError(
             f"{pathogen}/{name}: no screening_auc in {meta_path} (needs a LazyClassifierQSAR "
-            f"model fitted with LazyQSAR >= 3.6); cannot compute w_screen."
+            f"model fitted with LazyQSAR >= 3.6)."
         )
     return meta
 
@@ -261,7 +177,6 @@ def aggregate(df: pd.DataFrame, pathogen: str, name: str, mrow) -> dict:
     _ad = getattr(mrow, "added_decoys", 0)
     added_negatives = 0 if pd.isna(_an) else int(_an)   # pd.isna handles NaN/None (nan is truthy)
     added_decoys    = 0 if pd.isna(_ad) else int(_ad)
-    n_added = added_negatives + added_decoys
 
     row = {"pathogen": pathogen, "name": name, "model_name": model_name}
     row["n_compounds"]      = int(df["compounds_test"].sum())
@@ -273,14 +188,10 @@ def aggregate(df: pd.DataFrame, pathogen: str, name: str, mrow) -> dict:
         row[f"{col}_mean"] = round(df[col].mean(), 4)
         row[f"{col}_std"]  = round(df[col].std(), 4)
 
-    row["w1"] = _w_real_neg(df, n_added)
-    row["w2"] = _w_auroc(df)
-    row["w3"] = _w_auprc(df)
-    row["w4"] = _w_bedroc(df)
-    row["w5"] = _w_compounds(df)
-    row["w6"] = _w_actives(df)
-    row["w_screen"] = _w_screen(screening_auc)
-    row["final_weight"] = round(float(np.mean([row[c] for c in QUALITY_WEIGHT_COLS])), 4)
+    # From the 4-decimal columns just written, exactly as step 14 and the Hub read them.
+    row["lift"] = round(float(cs.model_lift(row["auprc_mean"], row["baseline_auprc_mean"])), 4)
+    row["consensus_weight"] = round(float(cs.model_weights(
+        row["auprc_mean"], row["baseline_auprc_mean"], row["n_compounds"])), 4)
 
     row["decision_cutoff_rank"]    = decision_cutoff_rank
     row["screening_auc"]           = screening_auc
@@ -410,9 +321,9 @@ def main() -> None:
         ascending=[True, True, False],
     ).reset_index(drop=True)
 
-    pathogen_totals = out.groupby("pathogen")["final_weight"].transform("sum")
-    normalized = np.where(pathogen_totals > 0, out["final_weight"] / pathogen_totals * 100, 0.0)
-    out.insert(out.columns.get_loc("final_weight") + 1, "final_normalized_weight", np.round(normalized, 4))
+    pathogen_totals = out.groupby("pathogen")["consensus_weight"].transform("sum")
+    share = np.where(pathogen_totals > 0, out["consensus_weight"] / pathogen_totals * 100, 0.0)
+    out.insert(out.columns.get_loc("consensus_weight") + 1, "consensus_weight_share", np.round(share, 4))
 
     out = out.drop(columns=["_type_rank", "_orig_compounds"])
     out.to_csv(OUT_PATH, index=False)

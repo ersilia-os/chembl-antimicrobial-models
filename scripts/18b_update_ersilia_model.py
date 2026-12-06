@@ -10,7 +10,8 @@ The published model's repo is `ersilia-os/{eosXXXX}`. This script produces a ref
 example output, and writes the copy instructions (step 19 applies them). Nothing is written into the
 clone and nothing is pushed.
 
-What the package ships for the consensus: the weighted mean of the sub-models' ranks, placed on the
+What the package ships for the consensus: the weighted mean of the sub-models' ranks (weight =
+lift * log10(1 + n_compounds) * sqrt(rank), read from the shipped reports.csv), placed on the
 rank scale with LazyQSAR's smooth rank against the reference library's raw consensus, as step 14 does.
 Those 50,000 values are step 14's consensus_knots.npy (~390 KB), shipped as
 model/checkpoints/consensus_knots.npy; consensus.py has the file's SHA-256 baked in and refuses any
@@ -18,24 +19,27 @@ other file. The consensus threshold is the decision rank 0.65, the same as every
 same formulas, used by step 14).
 
 Safeguards, each of which stops the script:
-  - the anchors of step 14 must have been built from exactly the kept models and the weights and
-    cutoffs now in 10_reports.csv (weights fingerprint), otherwise "re-run step 14"; its
+  - the anchors of step 14 must have been built from exactly the kept models and the weight inputs
+    (auprc_mean, baseline_auprc_mean, n_compounds) now in 10_reports.csv (weights fingerprint),
+    otherwise "re-run step 14"; its
     consensus_knots.npy must match the SHA-256 in anchors.json and reproduce its anchors;
   - 10_reports.csv must hold no model below MIN_AUROC (10a keeps only retained models);
   - the example input in the clone must parse (an unparseable SMILES gets no value and `ersilia fetch`
     rejects the model) and the staged example output must have no empty value;
   - the model run in staging must use the pinned lazyqsar version;
   - consensus_score of the staged output must equal src/consensus.py on the printed sub-model ranks
-    (within what printing the ranks to 4 decimals can move it);
+    (within what printing the ranks to 4 decimals can move it), and the template's _LIFT_CLIP must
+    equal LIFT_CLIP in src/default.py;
     and on a DrugBank sample (the 15 top of the step-14 consensus + 10 seeded random molecules) the
-    staged consensus must equal that of step 14 within 0.01. The staged sub-model ranks are compared
+    staged consensus must equal that of step 14 within 0.01 (a molecule whose sub-model ranks are
+    flagged, see below, is checked against src/consensus.py on its staged ranks instead, and flagged). The staged sub-model ranks are compared
     with step 12b too: a cell beyond 0.01 is FLAGGED in DIFF_SUMMARY.txt for manual review but does not
     stop the script (the CPU family alone moves a rank by up to ~0.014 in rare cells).
 DIFF_SUMMARY.txt lists any change of a public column name or position as BREAKING: they are the
 model's API.
 
 Inputs:
-  output/10_reports/10_reports.csv            — per-sub-model metrics + weights
+  output/10_reports/10_reports.csv            — per-sub-model metrics, incl. the consensus weight inputs
   output/07_datasets/07_datasets_metadata.csv — assay context for descriptions
   output/09_models/{pathogen}/                — new sub-model checkpoints
   output/14_consensus/{pathogen}/anchors.json — anchors of the weighted consensus + fingerprint
@@ -58,7 +62,6 @@ Usage:
 """
 
 import argparse
-import ast
 import json
 import os
 import re
@@ -76,7 +79,8 @@ os.environ.setdefault("LAZYQSAR_REFERENCE_OFFLINE", "1")   # src/consensus.py im
 
 import consensus as cs  # noqa: E402  (src/consensus.py, the formulas of step 14)
 from default import (  # noqa: E402
-    ERSILIA_MODEL_IDS, HUB_CLONES_DIR, HUB_RUNTIME_ENV, MIN_AUROC, QUALITY_WEIGHT_COLS, RANDOM_SEED,
+    CONSENSUS_WEIGHT_INPUTS, ERSILIA_MODEL_IDS, HUB_CLONES_DIR, HUB_RUNTIME_ENV, LIFT_CLIP, MIN_AUROC,
+    RANDOM_SEED,
 )
 
 REPO_ROOT        = os.path.abspath(os.path.join(root, ".."))
@@ -94,23 +98,26 @@ _DROP_COLS    = ["predict_rank_actives", "predict_rank_inactives", "member_assay
 _DESCRIPTORS  = ("chemeleon", "clamp", "cddd")
 
 # Pinned versions for the refreshed install.yml. ersilia-pack-utils matches what was shipped at
-# initial incorporation (02_init_pathogen.py); lazyqsar matches environment.yml and the version the
-# checkpoints were trained with (3.9.1 and 3.9.2, which fit identical models except where 3.9.2's
-# lambda-edge fix applies; see scripts/README.md, step 09). Predicting from a checkpoint is the same in
-# both, so the Hub pins the newer one. The 3.6.1 release is in output/v3.6/.
+# initial incorporation (02_init_pathogen.py). The checkpoints were trained with lazyqsar 3.9.1 and
+# 3.9.2 (environment.yml; identical models except where 3.9.2's lambda-edge fix applies, see
+# scripts/README.md, step 09). Since the 2026-12-06 consensus change the Hub pins 3.9.3: it predicts
+# from these checkpoints and calibrates the consensus (rank_from_reference) exactly as 3.9.2 does
+# (checked on the step-14 files of all 12 pathogens with a consensus: identical to the 6-decimal
+# rounding). The 3.6.1 release is in output/v3.6/.
 _ERSILIA_PACK_UTILS_VERSION = "0.1.5"
-_LAZYQSAR_VERSION           = "3.9.2"
+_LAZYQSAR_VERSION           = "3.9.3"
 
 # The staged model's consensus must equal src/consensus.py applied to the sub-model ranks it printed.
-# Those ranks are rounded to 4 decimals, which moves the raw consensus by up to ~5e-5 (measured: 4.5e-5
-# on 11,347 DrugBank molecules). The smooth map follows the 50,000-point reference ECDF, so its local
+# Those ranks are rounded to 4 decimals (each by at most _PARITY_RANK_ROUND), which moves the raw
+# consensus by at most _PARITY_RANK_ROUND * sum_j |d raw / d r_j|, computed per molecule from the
+# formula (parity_raw_slack). The smooth map follows the 50,000-point reference ECDF, so its local
 # slope varies; instead of a fixed tolerance, the staged score must lie between the map's values at
-# raw -/+ _PARITY_RAW_SLACK, widened by the 4-decimal rounding of the score itself. Against steps 12b/14 the
+# raw -/+ that slack, widened by the 4-decimal rounding of the score itself. Against steps 12b/14 the
 # ranks come from another run, on another CPU: the consensus must agree within _PARITY_TOL_PIPELINE
 # or the script stops. A sub-model rank beyond it is only FLAGGED for manual review: the CPU family
 # alone moves a rank by up to ~0.014 in rare cells (calbicans DR_0008: 0.8058 on Intel nodes, 0.7918 on
 # AMD and on dante, consensus effect 5e-4), so a flag needs a person's look, not a stop.
-_PARITY_RAW_SLACK = 1e-4
+_PARITY_RANK_ROUND = 5e-5
 _PARITY_OUT_ROUND = 5e-5
 _PARITY_TOL_PIPELINE = 1e-2
 # DrugBank molecules the staged model is also run on, to compare it with steps 12b and 14: the top of
@@ -188,8 +195,8 @@ def load_anchors(pathogen, df):
     """The anchor table of the weighted consensus of `pathogen`, or stop.
 
     The table describes the consensus of ONE set of models under ONE set of weights. The weights
-    fingerprint that step 14 stored is recomputed here from 10_reports.csv, so anchors built before a
-    retraining or a change of weights cannot be shipped.
+    fingerprint that step 14 stored is recomputed here from 10_reports.csv (the weight inputs of the
+    kept models), so anchors built before a retraining or a change of the formula cannot be shipped.
     """
     path = os.path.join(CONSENSUS_DIR, pathogen, "anchors.json")
     if not os.path.isfile(path):
@@ -204,19 +211,18 @@ def load_anchors(pathogen, df):
             f"Only in anchors.json: {sorted(set(a['models']) - set(kept))}; "
             f"only to ship: {sorted(set(kept) - set(a['models']))}. Re-run step 14."
         )
-    w_weights = np.asarray(a["w_weights"], dtype=float)
-    if len(w_weights) != len(QUALITY_WEIGHT_COLS) + 1 or not np.all(w_weights == 1.0):
-        sys.exit(f"FAIL: step 14 used weights {a['w_weights']} to combine the terms; the shipped consensus.py "
-                 "assumes equal weights. Change src/hub_consensus.py and this script together.")
+    w = a.get("weights", {})
+    if "w_weights" in a or w.get("lift_clip") != LIFT_CLIP or w.get("formula") != cs.CONSENSUS_FORMULA:
+        sys.exit(f"FAIL: {path} was not built with the {cs.CONSENSUS_FORMULA} consensus (LIFT_CLIP={LIFT_CLIP}): "
+                 "it is from an older step 14. Re-run step 14.")
 
     rows = df.set_index("model_name").loc[a["models"]]
     fingerprint = cs.weights_fingerprint(
-        a["models"], QUALITY_WEIGHT_COLS, rows[QUALITY_WEIGHT_COLS].to_numpy(dtype=float),
-        rows["decision_cutoff_rank"].to_numpy(dtype=float), w_weights,
+        a["models"], CONSENSUS_WEIGHT_INPUTS, rows[CONSENSUS_WEIGHT_INPUTS].to_numpy(dtype=float),
     )
     if fingerprint != a["weights_fingerprint"]:
         sys.exit(
-            "FAIL: 10_reports.csv no longer holds the weights or cutoffs the anchors of step 14 were "
+            "FAIL: 10_reports.csv no longer holds the weight inputs the anchors of step 14 were "
             f"built with ({pathogen}). Re-run step 14 before shipping."
         )
 
@@ -253,9 +259,9 @@ def render_consensus_py(anchors):
     knots_file = re.search(r'^_KNOTS_FILE = "([^"]+)"', src, flags=re.MULTILINE)
     if not knots_file or knots_file.group(1) != KNOTS_FILE:
         sys.exit(f"FAIL: _KNOTS_FILE of the consensus template is not {KNOTS_FILE!r}.")
-    w_cols = re.search(r"^_W_COLS = (\[.*\])$", src, flags=re.MULTILINE)
-    if not w_cols or ast.literal_eval(w_cols.group(1)) != list(QUALITY_WEIGHT_COLS):
-        sys.exit("FAIL: _W_COLS of the consensus template differs from QUALITY_WEIGHT_COLS in src/default.py.")
+    lift_clip = re.search(r"^_LIFT_CLIP = ([0-9.eE+-]+)", src, flags=re.MULTILINE)
+    if not lift_clip or float(lift_clip.group(1)) != LIFT_CLIP:
+        sys.exit("FAIL: _LIFT_CLIP of the consensus template differs from LIFT_CLIP in src/default.py.")
     compile(src, "consensus.py", "exec")
     return src
 
@@ -265,14 +271,6 @@ def render_consensus_py(anchors):
 # ---------------------------------------------------------------------------
 
 _CATEGORY = {"DR": "dose-response", "SP": "single-point"}
-
-
-def _display_activity_type(activity_type: str) -> str:
-    """Prose display form for a raw ChEMBL activity_type. Genuine acronyms (MIC, IC50,
-    EC50, ...) are left as-is; "INHIBITION" reads as an ordinary word in a sentence, so
-    it's shown title-cased instead of ChEMBL's all-caps constant. Used for metadata.yml's
-    Description text (main()) -- run_columns.csv's own descriptions no longer need it."""
-    return "Inhibition" if activity_type == "INHIBITION" else activity_type
 
 
 def build_description(meta_row, dataset_name, dcr):
@@ -326,7 +324,8 @@ def consensus_description(n_models, decision_rank):
     """No commas: run_columns.csv descriptions must not contain any (see _check_description)."""
     threshold = round(decision_rank, 3)
     return (
-        f"Quality-weighted consensus across the {n_models} sub-models on the same rank scale as the sub-models. "
+        f"Consensus across the {n_models} sub-models weighted by AUPRC lift and training-set size "
+        f"on the same rank scale as the sub-models. "
         f"Calibrated against a reference library of 50K drug-like molecules so that a score of {threshold} "
         f"is better than 99% of them. Recommended threshold: {threshold}."
     )
@@ -429,41 +428,30 @@ def descriptors_in_dir(parent, sub_models):
 # metadata.yml patcher
 # ---------------------------------------------------------------------------
 
-# Captures the full species name from the existing Title line (e.g. "Antinicrobial
-# activity prediction against Acinetobacter baumannii from public ChEMBL data") —
-# consistently the full binomial name across all 15 pathogens' published metadata.yml,
-# unlike the Interpretation line, which mixes full and abbreviated forms depending on
-# who wrote it. DOTALL is required because Title wraps across lines for most pathogens.
-_TITLE_NAME_RE = re.compile(
-    r"^Title:.*?against\s+(.+?)\s+from",
-    flags=re.MULTILINE | re.DOTALL,
-)
+# The consensus wording in the published Description / Interpretation. Only a phrase that says how the
+# consensus is calculated is replaced; every other word of both fields is kept as published (they may
+# have been edited by hand). "quality-weighted" described the w1..w6, w_screen, w7 consensus used up to
+# the 3.9.2 refresh. The phrase may wrap across lines of the YAML folded scalar, hence \s+.
+_OLD_CONSENSUS_PHRASE = re.compile(r" ?quality-weighted(\s+)consensus\s+score")
+_NEW_CONSENSUS_PHRASE = "consensus score weighted by sub-model performance and training-set size"
 
 
-def patch_metadata(existing_yaml, n_models, has_pubchem, dr_activity_type, sp_activity_type):
-    """Patch Output Dimension, Deployment, Description, and Interpretation. Everything else
-    is preserved byte-for-byte.
+def _field_block(yaml_text, field):
+    """(start, end) of a top-level field's block, its continuation lines included."""
+    m = re.search(rf"^{field}:.*?(?=\n[A-Z])", yaml_text, flags=re.MULTILINE | re.DOTALL)
+    if not m:
+        sys.exit(f"FAIL: no '{field}:' line found in metadata.yml.")
+    return m.span()
 
-    Description and Interpretation are DRAFTS: regenerated each refresh from the same
-    building blocks (full species name, ChEMBL/PubChem mix, sub-model count, a
-    representative DR/SP activity type each), closely mirroring the existing wording
-    style — meant to be reviewed and edited per pathogen before push, not treated as
-    already-approved copy. dr_activity_type/sp_activity_type are each a single type
-    (e.g. "MIC", "Inhibition") picked by the caller — "MIC"/"INHIBITION" if present
-    among kept sub-models, else whichever type is most common — or None if that
-    category has no kept ChEMBL sub-models at all.
+
+def patch_metadata(existing_yaml, n_models):
+    """Patch Output Dimension and Deployment, and in Description / Interpretation only the phrase that
+    says how the consensus is calculated. Everything else is preserved byte-for-byte.
+
+    Returns (new_yaml, notes): notes say which consensus phrases were replaced, or that a field of a
+    model with a consensus mentions "consensus" in words this function does not know (left alone,
+    for a person to check).
     """
-    name_match = _TITLE_NAME_RE.search(existing_yaml)
-    if not name_match:
-        sys.exit(
-            "FAIL: could not parse the full species name from the existing metadata.yml's "
-            "Title line. Expected '... against <X> from public ... data'."
-        )
-    # Normalize whitespace — the published file may wrap the name across lines as a
-    # YAML folded scalar (e.g. "Enterococcus\n  faecium"), and we need a single-line
-    # name to splice into the new Description/Interpretation.
-    full_name = re.sub(r"\s+", " ", name_match.group(1)).strip()
-
     # Output Dimension — no consensus column when there's only one sub-model
     # (mirrors consensus.py's own single-model shortcut).
     output_dim = n_models if n_models == 1 else 1 + n_models
@@ -490,61 +478,18 @@ def patch_metadata(existing_yaml, n_models, has_pubchem, dr_activity_type, sp_ac
     if n_subs != 1:
         sys.exit("FAIL: no 'Deployment:' line found in metadata.yml.")
 
-    sources_str        = "ChEMBL and PubChem" if has_pubchem else "ChEMBL"
-    sources_trained_str = "ChEMBL- and PubChem" if has_pubchem else "ChEMBL"  # dangling hyphen for "-trained"
-
-    # Description — same folded-scalar block style as Interpretation; DRAFT, see docstring.
-    # Closely mirrors the existing wording template (species name + source list are the
-    # only parts that vary), rather than describing the internal scoring mechanism.
-    assay_clauses = []
-    if sp_activity_type:
-        assay_clauses.append(f"single-point ({sp_activity_type})")
-    if dr_activity_type:
-        assay_clauses.append(f"dose-response ({dr_activity_type})")
-    assay_clause = " and ".join(assay_clauses) if assay_clauses else "single-point and dose-response"
-
-    new_description = (
-        f"Description: Bioactivity prediction of growth inhibition in {full_name}, "
-        f"trained as binary (active/inactive) classifiers from publicly available data "
-        f"in {sources_str}. Independent models are trained on multiple bioactivity "
-        f"datasets, corresponding to {assay_clause} assays, among others. A ranking "
-        f"score is provided for each model alongside a combined consensus score."
-    )
-    new_yaml, n_subs = re.subn(
-        r"^Description:.*?(?=\n[A-Z])",
-        new_description,
-        new_yaml,
-        count=1,
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    if n_subs != 1:
-        sys.exit("FAIL: no 'Description:' line found in metadata.yml.")
-
-    # Interpretation — match the whole block (the original may be wrapped across
-    # multiple indented continuation lines, which YAML treats as a folded scalar).
-    # No consensus clause (and singular "sub-model") when there's only one.
-    if n_models == 1:
-        new_interp = (
-            f"Interpretation: Probability of antimicrobial activity against {full_name} "
-            f"from {n_models} {sources_trained_str}-trained sub-model."
-        )
-    else:
-        new_interp = (
-            f"Interpretation: Probability of antimicrobial activity against {full_name} "
-            f"from {n_models} {sources_trained_str}-trained sub-models, plus a "
-            f"quality-weighted consensus score."
-        )
-    new_yaml, n_subs = re.subn(
-        r"^Interpretation:.*?(?=\n[A-Z])",
-        new_interp,
-        new_yaml,
-        count=1,
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    if n_subs != 1:
-        sys.exit("FAIL: no 'Interpretation:' line found in metadata.yml.")
-
-    return new_yaml
+    notes = []
+    for field in ("Description", "Interpretation"):
+        start, end = _field_block(new_yaml, field)
+        # keep the published line break, if the phrase was wrapped, where it was
+        block, n_subs = _OLD_CONSENSUS_PHRASE.subn(
+            lambda m: (m.group(1) if "\n" in m.group(1) else " ") + _NEW_CONSENSUS_PHRASE, new_yaml[start:end])
+        new_yaml = new_yaml[:start] + block + new_yaml[end:]
+        if n_subs:
+            notes.append(f"{field}: 'quality-weighted consensus score' -> '{_NEW_CONSENSUS_PHRASE}'")
+        elif n_models > 1 and "weighted" in block and _NEW_CONSENSUS_PHRASE not in re.sub(r"\s+", " ", block):
+            notes.append(f"{field}: mentions a weighted consensus in other words; left as published, check it by hand")
+    return new_yaml, notes
 
 
 # ---------------------------------------------------------------------------
@@ -692,6 +637,36 @@ def parity_sample(pathogen, has_consensus):
     }
 
 
+def parity_raw_slack(ranks, a):
+    """Per molecule, how far rounding every rank by up to _PARITY_RANK_ROUND can move the raw consensus.
+
+    Each rank is moved by +/- _PARITY_RANK_ROUND (kept in [0, 1]) one at a time, and the largest change of
+    the raw consensus per rank is summed over the ranks, plus a floor for float noise. Finite differences
+    and not the gradient, because sqrt(r) in the weight has an unbounded slope at r = 0.
+    """
+    base = cs.weighted_consensus(ranks, a)
+    slack = np.zeros(len(ranks))
+    for j in range(ranks.shape[1]):
+        moves = []
+        for step in (_PARITY_RANK_ROUND, -_PARITY_RANK_ROUND):
+            moved = ranks.copy()
+            moved[:, j] = np.clip(moved[:, j] + step, 0.0, 1.0)
+            moves.append(np.abs(cs.weighted_consensus(moved, a) - base))
+        slack += np.maximum(*moves)
+    return slack + 1e-9
+
+
+def consensus_band_check(ranks, staged, a, prepared):
+    """(molecules outside the band, max difference): is each staged consensus_score src/consensus.py applied
+    to the printed sub-model ranks, within what printing the ranks and the score to 4 decimals can explain?"""
+    raw = cs.weighted_consensus(ranks, a)
+    slack = parity_raw_slack(ranks, a)
+    low  = cs.to_rank(raw - slack, prepared) - _PARITY_OUT_ROUND - 1e-12
+    high = cs.to_rank(raw + slack, prepared) + _PARITY_OUT_ROUND + 1e-12
+    outside = int(((staged < low) | (staged > high)).sum())
+    return outside, float(np.max(np.abs(staged - cs.to_rank(raw, prepared))))
+
+
 def check_run_output(rout, pout, parity, df, public_name_map, anchors):
     """Parity checks on the staged model. Returns (report lines, flags); stops on a hard mismatch.
 
@@ -699,7 +674,9 @@ def check_run_output(rout, pout, parity, df, public_name_map, anchors):
        the sub-model ranks printed in the same output (hard check).
     2. On the DrugBank sample: the staged consensus_score equals step 14's consensus_rank within
        _PARITY_TOL_PIPELINE (hard check), and the staged sub-model ranks equal those of step 12b; a cell
-       beyond _PARITY_TOL_PIPELINE is FLAGGED, not fatal (see the comment at the constants).
+       beyond _PARITY_TOL_PIPELINE is FLAGGED, not fatal (see the comment at the constants). A molecule with
+       a flagged cell is instead checked (hard) against src/consensus.py on its staged ranks, as in 1, and
+       its difference from step 14 is flagged: that cell's machine noise reaches its consensus.
     """
     lines, flags = [], []
     pub = [public_name_map[m] for m in df["model_name"]]
@@ -708,16 +685,10 @@ def check_run_output(rout, pout, parity, df, public_name_map, anchors):
     if has_consensus:
         ranks = rout[pub].to_numpy(dtype=float)
         ok = ~np.isnan(ranks).any(axis=1)
-        raw = cs.weighted_consensus(
-            ranks[ok], df[QUALITY_WEIGHT_COLS].to_numpy(dtype=float),
-            df["decision_cutoff_rank"].to_numpy(dtype=float), np.ones(len(QUALITY_WEIGHT_COLS) + 1))
+        a = cs.model_weights(*df[CONSENSUS_WEIGHT_INPUTS].to_numpy(dtype=float).T)
         prepared = cs.build_smooth_reference(anchors["knots"])
-        expected = cs.to_rank(raw, prepared)
-        low  = cs.to_rank(raw - _PARITY_RAW_SLACK, prepared) - _PARITY_OUT_ROUND - 1e-12
-        high = cs.to_rank(raw + _PARITY_RAW_SLACK, prepared) + _PARITY_OUT_ROUND + 1e-12
         staged = rout.loc[ok, "consensus_score"].to_numpy(dtype=float)
-        outside = int(((staged < low) | (staged > high)).sum())
-        diff = float(np.max(np.abs(staged - expected)))
+        outside, diff = consensus_band_check(ranks[ok], staged, a, prepared)
         if outside:
             sys.exit(f"FAIL: consensus_score of {outside} example molecule(s) differs from src/consensus.py by more "
                      f"than printing the ranks to 4 decimals can explain (max difference {diff:.1e}).")
@@ -742,14 +713,35 @@ def check_run_output(rout, pout, parity, df, public_name_map, anchors):
                          f"molecule): staged {pout.at[i, pub[j]]:.4f} vs step 12b {parity['db12'].at[i, originals[j]]:.4f}")
 
     if has_consensus:
-        cons_diff = float(np.nanmax(np.abs(pout["consensus_score"].to_numpy(dtype=float)
-                                           - parity["db14"]["consensus_rank"].to_numpy(dtype=float))))
-        if cons_diff > _PARITY_TOL_PIPELINE:
-            sys.exit(f"FAIL: staged consensus_score differs from step 14's consensus_rank by {cons_diff:.1e} "
-                     f"(> {_PARITY_TOL_PIPELINE}) on {n} DrugBank molecules.")
+        staged = pout["consensus_score"].to_numpy(dtype=float)
+        diffs = np.abs(staged - parity["db14"]["consensus_rank"].to_numpy(dtype=float))
+        # A molecule with a flagged sub-model cell carries that cell's machine noise into its consensus, so
+        # its difference from step 14 is not a test of the shipped code. For it, the consensus is checked
+        # (hard) against src/consensus.py on the staged ranks instead, and its step-14 difference is flagged.
+        noisy = np.zeros(n, dtype=bool)
+        noisy[np.unique(flagged[:, 0]).astype(int) if len(flagged) else []] = True
+        clean_diff = float(np.nanmax(diffs[~noisy])) if (~noisy).any() else 0.0
+        if clean_diff > _PARITY_TOL_PIPELINE:
+            sys.exit(f"FAIL: staged consensus_score differs from step 14's consensus_rank by {clean_diff:.1e} "
+                     f"(> {_PARITY_TOL_PIPELINE}) on the DrugBank molecules whose sub-model ranks match step 12b.")
+        if noisy.any():
+            a = cs.model_weights(*df[CONSENSUS_WEIGHT_INPUTS].to_numpy(dtype=float).T)
+            prepared = cs.build_smooth_reference(anchors["knots"])
+            outside, recomputed_diff = consensus_band_check(
+                pout.loc[noisy, pub].to_numpy(dtype=float), staged[noisy], a, prepared)
+            if outside:
+                sys.exit(f"FAIL: on {outside} DrugBank molecule(s) with a flagged sub-model cell, consensus_score is not "
+                         f"src/consensus.py applied to the staged ranks (max difference {recomputed_diff:.1e}).")
+            lines.append(f"{int(noisy.sum())} DrugBank molecule(s) with a flagged sub-model cell: consensus_score equals "
+                         f"src/consensus.py on the staged ranks (max difference {recomputed_diff:.1e})")
+            for i in np.flatnonzero(noisy):
+                flags.append(f"  consensus of sample row {int(i)} differs from step 14 by {diffs[i]:.4f} "
+                             f"(staged {staged[i]:.4f} vs step 14 {parity['db14'].at[i, 'consensus_rank']:.4f}), "
+                             "all from its flagged sub-model cell(s) above")
+        cons_diff = clean_diff
         hits_staged = int((pout["consensus_score"] >= anchors["decision_rank"]).sum())
         hits_step14 = int((parity["db14"]["consensus_rank"] >= anchors["decision_rank"]).sum())
-        lines.append(f"consensus_score vs step 14 consensus_rank on those molecules: max difference {cons_diff:.1e}; "
+        lines.append(f"consensus_score vs step 14 consensus_rank on the molecules without a flagged cell: max difference {cons_diff:.1e}; "
                      f"at or above {anchors['decision_rank']:.2f}: {hits_staged} staged vs {hits_step14} in step 14")
     return lines, flags
 
@@ -759,10 +751,13 @@ def check_run_output(rout, pout, parity, df, public_name_map, anchors):
 # ---------------------------------------------------------------------------
 
 def write_diff_summary(path, pathogen, eosXXXX, new_df, new_columns, anchors, old_reports_csv,
-                       new_descriptors, repo_dir, parity_lines, flags):
+                       new_descriptors, repo_dir, parity_lines, flags, metadata_notes):
     lines = []
     lines.append(f"Refresh package for {pathogen} ({eosXXXX})")
     lines.append(f"Source clone: {repo_dir}")
+    lines.append("")
+    lines.append("metadata.yml Description / Interpretation: "
+                 + ("; ".join(metadata_notes) if metadata_notes else "unchanged (no consensus-calculation wording)"))
     lines.append("")
 
     # Sub-models are compared by original_name (the stable training-pipeline identifier); the public
@@ -919,7 +914,7 @@ Then:
 # ---------------------------------------------------------------------------
 
 def build_reports_csv(df, public_name_map, path):
-    """reports.csv's model_name must match run_columns.csv's "name" (main.py looks weights/cutoffs up
+    """reports.csv's model_name must match run_columns.csv's "name" (consensus.py looks the weight inputs up
     in reports.csv by the same name it read from run_columns.csv), so model_name becomes the public
     name here too. original_name keeps the training-pipeline identifier (also the on-disk checkpoint
     dir name under output/09_models/) for traceability and for 19_apply_and_fetch.py's checkpoint sync."""
@@ -960,47 +955,18 @@ def build_run_columns(df, path_meta, public_name_map, anchors, path):
     return [r["name"] for r in rows]
 
 
-def build_metadata_yml(df, meta_df, pathogen, repo_dir, path):
-    kept_meta = meta_df[(meta_df["pathogen"] == pathogen) & (meta_df["name"].isin(df["name"]))]
-    kept_sources = set(kept_meta["source"])
-    has_pubchem = "pubchem" in kept_sources
-    print(f"      sources in kept sub-models: {sorted(kept_sources)}")
-
-    # Pick one representative ChEMBL activity type per category (DR/SP) for the
-    # Description draft: "MIC" / "INHIBITION" if present anywhere among kept
-    # sub-models (the conventional defaults), else whichever type most often tops
-    # an individual pool's own frequency-ordered activity_types (from
-    # 01_download_datasets_chembl.py, itself ordered by real per-assay frequency).
-    dr_types_seen, sp_types_seen = set(), set()
-    dr_top_votes, sp_top_votes = {}, {}
-    for _, row in kept_meta[kept_meta["source"] == "chembl"].iterrows():
-        types = [] if pd.isna(row.get("activity_types")) else str(row["activity_types"]).split("|")
-        if not types:
-            continue
-        is_dr = row.get("label") == "DR"
-        (dr_types_seen if is_dr else sp_types_seen).update(types)
-        votes = dr_top_votes if is_dr else sp_top_votes
-        votes[types[0]] = votes.get(types[0], 0) + 1  # types[0] = this pool's most common type
-
-    def _pick_default(types_seen: set, votes: dict, default: str) -> str | None:
-        if default in types_seen:
-            return default
-        if not votes:
-            return None
-        return sorted(votes, key=lambda t: (-votes[t], t))[0]
-
-    dr_activity_type = _pick_default(dr_types_seen, dr_top_votes, "MIC")
-    sp_activity_type = _pick_default(sp_types_seen, sp_top_votes, "INHIBITION")
-    if sp_activity_type:
-        sp_activity_type = _display_activity_type(sp_activity_type)
-
+def build_metadata_yml(df, repo_dir, path):
+    """metadata.yml of the clone, patched by patch_metadata. Returns its notes for DIFF_SUMMARY.txt."""
     metadata_src = os.path.join(repo_dir, "metadata.yml")
     if not os.path.exists(metadata_src):
         sys.exit(f"FAIL: {metadata_src} not found.")
     with open(metadata_src) as f:
-        new_yaml = patch_metadata(f.read(), len(df), has_pubchem, dr_activity_type, sp_activity_type)
+        new_yaml, notes = patch_metadata(f.read(), len(df))
     with open(path, "w") as f:
         f.write(new_yaml)
+    for note in notes:
+        print(f"      metadata.yml {note}")
+    return notes
 
 
 def read_example_smiles(repo_dir):
@@ -1108,7 +1074,7 @@ def main():
         os.remove(knots_out)          # a stale calibration from an earlier package of this pathogen
 
     print(f"[5/8] Patch metadata.yml")
-    build_metadata_yml(df, meta_df, pathogen, repo_dir, os.path.join(out_dir, "metadata.yml"))
+    metadata_notes = build_metadata_yml(df, repo_dir, os.path.join(out_dir, "metadata.yml"))
 
     print(f"[6/8] Emit install.yml (lazyqsar=={_LAZYQSAR_VERSION})")
     new_descriptors = descriptors_in_dir(os.path.join(MODELS_DIR, pathogen), sub_models)
@@ -1138,6 +1104,7 @@ def main():
         new_columns=new_columns, anchors=anchors,
         old_reports_csv=os.path.join(repo_dir, "model", "checkpoints", "reports.csv"),
         new_descriptors=new_descriptors, repo_dir=repo_dir, parity_lines=parity_lines, flags=flags,
+        metadata_notes=metadata_notes,
     )
     copy_text = write_copy_instructions(
         path=os.path.join(out_dir, "COPY_INSTRUCTIONS.txt"), pathogen=pathogen, repo_dir=repo_dir, out_dir=out_dir,
