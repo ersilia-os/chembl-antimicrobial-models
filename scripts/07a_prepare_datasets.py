@@ -49,7 +49,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(ROOT, ".."))
 sys.path.append(os.path.join(ROOT, "..", "src"))
 
-from default import (  # noqa: E402
+from default import (
     HIGH_RATIO_THRESHOLD,
     N_DECOYS,
     RANDOM_SEED,
@@ -285,7 +285,7 @@ def augment_datasets(metadata: pd.DataFrame, decoys_path: str) -> pd.DataFrame:
 
         n_pos = int((df["bin"] == 1).sum())
         n_total = len(df)
-        n_needed = int(round(n_pos / BALANCE_RATIO)) - n_total
+        n_needed = round(n_pos / BALANCE_RATIO) - n_total
         if n_needed <= 0:
             continue
 

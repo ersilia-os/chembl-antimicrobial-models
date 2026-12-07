@@ -86,13 +86,13 @@ os.environ["HOME"] = os.path.join(REPO_ROOT, "output", "08_weights")
 os.environ["LAZYQSAR_HOME"] = os.path.join(REPO_ROOT, "output", "08_weights", ".lazyqsar")
 os.environ.setdefault("LAZYQSAR_REFERENCE_OFFLINE", "1")
 
-import lazyqsar  # noqa: E402
-from lazyqsar.reference import identity  # noqa: E402
-from lazyqsar.reference.manifest import manifest_sha256  # noqa: E402
-from lazyqsar.utils.ranking import DECISION_RANK  # noqa: E402
+import lazyqsar
+from lazyqsar.reference import identity
+from lazyqsar.reference.manifest import manifest_sha256
+from lazyqsar.utils.ranking import DECISION_RANK
 
-import consensus as cs  # noqa: E402  (src/consensus.py)
-from default import CONSENSUS_WEIGHT_INPUTS, LIFT_CLIP, RANDOM_SEED  # noqa: E402
+import consensus as cs
+from default import CONSENSUS_WEIGHT_INPUTS, LIFT_CLIP, RANDOM_SEED
 
 DEFAULT_DRUGBANK_DIR  = os.path.join(REPO_ROOT, "output", "12_drugbank")
 DEFAULT_REFERENCE_DIR = os.path.join(REPO_ROOT, "output", "12_reference")

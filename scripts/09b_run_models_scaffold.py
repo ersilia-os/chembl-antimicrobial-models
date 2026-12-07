@@ -106,8 +106,8 @@ def run(task_id: int) -> None:
         smiles_test   = [smiles[i] for i in test_idx]
         y_test        = [y[i]      for i in test_idx]
 
-        n_groups_train = len(set(scaffolds[i] for i in train_idx))
-        n_groups_test  = len(set(scaffolds[i] for i in test_idx))
+        n_groups_train = len({scaffolds[i] for i in train_idx})
+        n_groups_test  = len({scaffolds[i] for i in test_idx})
 
         n_pos_test = sum(y_test)
         n_neg_test = len(y_test) - n_pos_test

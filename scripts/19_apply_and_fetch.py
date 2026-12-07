@@ -81,7 +81,7 @@ _OPTIONAL_COPIES = [
 def _run_in_ersilia_env(cmd):
     """bash -c 'source conda.sh && conda activate ersilia && <cmd>'."""
     full = f"source {CONDA_SH} && conda activate {ERSILIA_ENV} && {cmd}"
-    return subprocess.run(["bash", "-c", full], text=True)
+    return subprocess.run(["bash", "-c", full], text=True, check=False)
 
 
 def main():
@@ -166,7 +166,7 @@ def main():
                 sys.exit(f"FAIL: no source checkpoint dir for sub-model '{sub}' at {src}.")
             dst = os.path.join(dst_root, sub) + "/"
             os.makedirs(dst, exist_ok=True)
-            res = subprocess.run(["rsync", "-a", "--delete", src, dst])
+            res = subprocess.run(["rsync", "-a", "--delete", src, dst], check=False)
             if res.returncode != 0:
                 sys.exit(f"FAIL: rsync sub-model '{sub}' exit {res.returncode}.")
         print(f"      {len(kept)} sub-models synced")
@@ -208,14 +208,14 @@ def main():
     print("=" * 60)
     if args.no_fetch:
         print(f"DONE: checkpoints synced and artifacts copied to {repo_dir}.")
-        print(f"ersilia fetch validation was skipped (--no-fetch).")
+        print("ersilia fetch validation was skipped (--no-fetch).")
     else:
         print(f"PASS: {eosXXXX} fetched from {repo_dir}, then deleted again to free local disk.")
-    print(f"Next, review and ship:")
+    print("Next, review and ship:")
     print(f"  cd {repo_dir}")
-    print(f"  git diff")
+    print("  git diff")
     print(f"  git add -A && git commit -m 'Refresh checkpoints for {pathogen}'")
-    print(f"  git push origin main")
+    print("  git push origin main")
 
 
 if __name__ == "__main__":

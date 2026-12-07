@@ -58,7 +58,7 @@ from stylia import ArticleColors, save_figure
 
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
-from default import RANDOM_SEED  # noqa: E402
+from default import RANDOM_SEED
 
 REPORTS_DIR    = os.path.join(root, "..", "output", "09_reports")
 MODELS_DIR     = os.path.join(root, "..", "output", "09_models")
@@ -115,16 +115,16 @@ def _cutoff(pathogen: str, name: str, key: str) -> float:
 
 def _box_stats(arr: np.ndarray) -> dict:
     """Box at the quartiles, whiskers at the 5th and 95th percentiles (as in 10b)."""
-    return dict(
-        med=np.median(arr),
-        q1=np.percentile(arr, 25),
-        q3=np.percentile(arr, 75),
-        whislo=np.percentile(arr, 5),
-        whishi=np.percentile(arr, 95),
-        fliers=[],
-        min=np.min(arr),
-        max=np.max(arr),
-    )
+    return {
+        "med": np.median(arr),
+        "q1": np.percentile(arr, 25),
+        "q3": np.percentile(arr, 75),
+        "whislo": np.percentile(arr, 5),
+        "whishi": np.percentile(arr, 95),
+        "fliers": [],
+        "min": np.min(arr),
+        "max": np.max(arr),
+    }
 
 
 def _style_boxes(bp) -> None:
@@ -154,7 +154,7 @@ def _marker_fills(nc) -> list:
 
 def plot_distributions(ax, names: list, groups: list, cutoffs: list, colors: tuple, rng,
                        marker_fills: list, ylabel: str, xlabel: str = "", title: str = "",
-                       legend_labels: tuple = None, oof_cutoff: bool = True) -> None:
+                       legend_labels: tuple | None = None, oof_cutoff: bool = True) -> None:
     """Three boxplots (+ jittered points) per dataset slot.
 
     *groups[i]* holds the four score arrays of dataset i (actives, inactives, DrugBank,
@@ -176,7 +176,7 @@ def plot_distributions(ax, names: list, groups: list, cutoffs: list, colors: tup
             if oof_cutoff or g >= N_OOF:
                 ax.text(i + offset, LABEL_Y, _pct_label(np.mean(values >= cutoffs[i])),
                         ha="center", va="center", fontsize=5,
-                        bbox=dict(facecolor="white", edgecolor="none", alpha=0.75, pad=0.5))
+                        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.75, "pad": 0.5})
         first = 0 if oof_cutoff else N_OOF
         ax.plot([i + OFFSETS[first] - HALF_WIDTH, i + OFFSETS[last] + HALF_WIDTH],
                 [cutoffs[i], cutoffs[i]], lw=0.4, c="k", linestyle="dotted")
@@ -233,7 +233,7 @@ def plot_pathogen(pathogen: str, pathogen_name: str, nc, rng) -> str:
 
     # Explicit size (like 10b): the default grid is a very wide, short strip in which the
     # y labels and 10 datasets x 4 boxplots per panel do not fit.
-    fig, axs = stylia.create_figure(2, 1, width=0.8, height=0.4)
+    _fig, axs = stylia.create_figure(2, 1, width=0.8, height=0.4)
     marker_fills = _marker_fills(nc)
     plot_distributions(axs.next(), names, proba_groups, proba_cutoffs, colors, rng, marker_fills,
                        ylabel="Predict\nprobabilities", legend_labels=labels,

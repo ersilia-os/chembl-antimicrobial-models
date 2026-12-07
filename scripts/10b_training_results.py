@@ -39,10 +39,9 @@ import stylia
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
-from default import MIN_AUROC, RANDOM_SEED  # noqa: E402
+from default import MIN_AUROC, RANDOM_SEED
 
 REPORT_PATH   = os.path.join(root, "..", "output", "10_reports", "10_reports.csv")
 FOLDS_DIR     = os.path.join(root, "..", "output", "09_reports")
@@ -91,16 +90,16 @@ def _load_oof_rank(pathogen: str, model_name: str):
 
 def _box_stats(arr: np.ndarray) -> dict:
     """Median, quartiles and 5th/95th-percentile whiskers, for ax.bxp."""
-    return dict(
-        med=np.median(arr),
-        q1=np.percentile(arr, 25),
-        q3=np.percentile(arr, 75),
-        whislo=np.percentile(arr, 5),
-        whishi=np.percentile(arr, 95),
-        fliers=[],
-        min=np.min(arr),
-        max=np.max(arr),
-    )
+    return {
+        "med": np.median(arr),
+        "q1": np.percentile(arr, 25),
+        "q3": np.percentile(arr, 75),
+        "whislo": np.percentile(arr, 5),
+        "whishi": np.percentile(arr, 95),
+        "fliers": [],
+        "min": np.min(arr),
+        "max": np.max(arr),
+    }
 
 
 def plot_auroc(ax, report: pd.DataFrame, has_added: list, nc, title: str):
@@ -251,7 +250,7 @@ def plot_pathogen(report_pathogen: pd.DataFrame, pathogen: str, pathogen_name: s
 
     # Default width, but an explicit height: the default canvas is a 3:1 strip, which suits
     # panels side by side and squashes four stacked ones until their y labels collide.
-    fig, axs = stylia.create_figure(4, 1, height=1.0)
+    _fig, axs = stylia.create_figure(4, 1, height=1.0)
     plot_auroc(axs.next(), report, has_added, nc, title=f"{pathogen_name} ({n} model{'s' if n != 1 else ''})")
     plot_oof_ranks(axs.next(), report, pathogen, nc, rng)
     plot_composition(axs.next(), report, n_added_all, nc)

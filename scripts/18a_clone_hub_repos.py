@@ -41,10 +41,10 @@ GIT_TIMEOUT = 300           # seconds per git command (a clone carries the model
 OK_STATUSES = ("cloned", "updated", "up-to-date")
 
 
-def git(args: list, cwd: str = None) -> subprocess.CompletedProcess:
+def git(args: list, cwd: str | None = None) -> subprocess.CompletedProcess:
     """Run git; a non-zero exit is returned, not raised. A timeout counts as a failure."""
     try:
-        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", f"timed out after {GIT_TIMEOUT} s")
 

@@ -44,7 +44,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.join(ROOT, "..")
 sys.path.append(os.path.join(ROOT, "..", "src"))
 
-from default import (  # noqa: E402
+from default import (
     COL_BIN,
     COL_CANONICAL_SMILES,
     COL_FOUND_IN,

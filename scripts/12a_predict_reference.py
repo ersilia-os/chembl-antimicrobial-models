@@ -51,10 +51,10 @@ WEIGHTS_ROOT = os.path.join(REPO_ROOT, "output", "08_weights")
 os.environ["HOME"] = WEIGHTS_ROOT
 os.environ["LAZYQSAR_HOME"] = os.path.join(WEIGHTS_ROOT, ".lazyqsar")
 
-from lazyqsar.api.classifier_predict import predict as lqsar_predict  # noqa: E402
-from lazyqsar.reference import identity  # noqa: E402
+from lazyqsar.api.classifier_predict import predict as lqsar_predict
+from lazyqsar.reference import identity
 
-from default import PATHOGENS  # noqa: E402
+from default import PATHOGENS
 
 # Same list, same order, as 12b_predict_drugbank.py — the two scripts are twins and the task
 # mapping only lines up while these agree.

@@ -45,7 +45,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.join(ROOT, "..")
 sys.path.append(os.path.join(ROOT, "..", "src"))
 
-from default import COL_BIN, COL_SMILES, PATHOGENS  # noqa: E402
+from default import COL_BIN, COL_SMILES, PATHOGENS
 
 REPO_NAME = "chembl-antimicrobial-tasks"
 TASKS_REPO_ROOT = os.path.join(REPO_ROOT, "..", REPO_NAME)

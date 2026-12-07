@@ -39,7 +39,6 @@ import argparse
 import os
 import sys
 
-import numpy as np
 import pandas as pd
 from rdkit import Chem
 from rdkit.Chem.inchi import MolToInchiKey
@@ -299,7 +298,7 @@ def run(
     discarded_df: pd.DataFrame,
 ) -> dict:
     """Process one pathogen. Returns a summary row dict for the top-level summary.csv."""
-    records, n_invalid = collect_pathogen(pathogen, dataset_names)
+    records, _n_invalid = collect_pathogen(pathogen, dataset_names)
 
     out_path = os.path.join(OUT_DIR, pathogen)
     os.makedirs(out_path, exist_ok=True)
@@ -362,7 +361,7 @@ def main() -> None:
     reports_df = pd.read_csv(REPORTS_PATH) if os.path.isfile(REPORTS_PATH) else pd.DataFrame()
     try:
         discarded_df = pd.read_csv(DISCARDED_PATH)
-    except Exception:
+    except (FileNotFoundError, pd.errors.EmptyDataError):
         discarded_df = pd.DataFrame(columns=["pathogen", "name", "mean_auroc"])
 
     pathogens = [args.pathogen] if args.pathogen else list(dict.fromkeys(meta["pathogen"]))

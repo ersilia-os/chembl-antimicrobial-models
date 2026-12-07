@@ -60,7 +60,7 @@ import pandas as pd
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
 
-import recapitulation as rc  # noqa: E402  (src/recapitulation.py)
+import recapitulation as rc
 
 # dataset name -> folder with the per-model rank predictions of step 12
 DEFAULT_IN_DIRS_12 = {

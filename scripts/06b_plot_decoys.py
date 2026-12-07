@@ -35,18 +35,17 @@ import sys
 import numpy as np
 import pandas as pd
 from matplotlib.ticker import MaxNLocator
-from tqdm import tqdm
 from rdkit import Chem, DataStructs
 from rdkit.Chem import Descriptors, rdFingerprintGenerator
+from tqdm import tqdm
 
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
 
-from default import DECOY_MODEL, RANDOM_SEED  # noqa: E402
+import stylia
+from stylia import CategoricalPalette, save_figure
 
-import stylia  # noqa: E402
-from stylia import CategoricalPalette, save_figure  # noqa: E402
-
+from default import DECOY_MODEL, RANDOM_SEED
 
 INPUT_PATH = os.path.join(root, "..", "output", "06_decoys", f"06_{DECOY_MODEL}_v1.csv")
 OUTPUT_DIR = os.path.join(root, "..", "output", "06_decoys")
@@ -225,7 +224,7 @@ def main(n_compounds: int) -> None:
     # absolute differences, each overlaying ref-decoy vs ref-random.
     stylia.set_format("slide")
     stylia.set_style("article")
-    fig, axs = stylia.create_figure(2, 3, width=1.0, height=0.6)
+    _fig, axs = stylia.create_figure(2, 3, width=1.0, height=0.6)
 
     pal = CategoricalPalette("npg").get(8)
     c_decoy, c_random = pal[0], pal[1]

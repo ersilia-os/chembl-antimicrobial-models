@@ -77,9 +77,14 @@ root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
 os.environ.setdefault("LAZYQSAR_REFERENCE_OFFLINE", "1")   # src/consensus.py imports lazyqsar; nothing is downloaded
 
-import consensus as cs  # noqa: E402  (src/consensus.py, the formulas of step 14)
-from default import (  # noqa: E402
-    CONSENSUS_WEIGHT_INPUTS, ERSILIA_MODEL_IDS, HUB_CLONES_DIR, HUB_RUNTIME_ENV, LIFT_CLIP, MIN_AUROC,
+import consensus as cs
+from default import (
+    CONSENSUS_WEIGHT_INPUTS,
+    ERSILIA_MODEL_IDS,
+    HUB_CLONES_DIR,
+    HUB_RUNTIME_ENV,
+    LIFT_CLIP,
+    MIN_AUROC,
     RANDOM_SEED,
 )
 
@@ -511,9 +516,14 @@ def find_conda_sh():
     return path
 
 
+def _read_text(path):
+    with open(path) as f:
+        return f.read()
+
+
 def _run_in_runtime_env(conda_sh, cmd, cwd):
     full = f"source {conda_sh} && conda activate {HUB_RUNTIME_ENV} && {cmd}"
-    return subprocess.run(["bash", "-c", full], cwd=cwd, capture_output=True, text=True)
+    return subprocess.run(["bash", "-c", full], cwd=cwd, capture_output=True, text=True, check=False)
 
 
 def check_runtime_env(conda_sh):
@@ -837,7 +847,7 @@ def write_diff_summary(path, pathogen, eosXXXX, new_df, new_columns, anchors, ol
     old_install = os.path.join(repo_dir, "install.yml")
     old_lq = None
     if os.path.exists(old_install):
-        m = re.search(r'lazyqsar\[all\]",\s*"([^"]+)"', open(old_install).read())
+        m = re.search(r'lazyqsar\[all\]",\s*"([^"]+)"', _read_text(old_install))
         old_lq = m.group(1) if m else None
     lines.append(f"lazyqsar: {old_lq} (old)  ->  {_LAZYQSAR_VERSION} (new)")
 
@@ -1057,7 +1067,7 @@ def main():
         print(f"      anchors of step 14 match 10_reports.csv (fingerprint); {KNOTS_FILE} matches anchors.json; "
               f"raw anchors={[round(float(v), 4) for v in anchors['anchors_raw']]}")
 
-    print(f"[3/8] Build reports.csv and run_columns.csv")
+    print("[3/8] Build reports.csv and run_columns.csv")
     reports_out = os.path.join(out_dir, "reports.csv")
     build_reports_csv(df, public_name_map, reports_out)
     run_columns_out = os.path.join(out_dir, "run_columns.csv")
@@ -1066,14 +1076,14 @@ def main():
     print(f"[4/8] Emit consensus.py (src/hub_consensus.py with the calibration's SHA-256 baked in) and {KNOTS_FILE}")
     consensus_out = os.path.join(out_dir, "consensus.py")
     with open(consensus_out, "w") as f:
-        f.write(render_consensus_py(anchors) if anchors is not None else open(TEMPLATE_PATH).read())
+        f.write(render_consensus_py(anchors) if anchors is not None else _read_text(TEMPLATE_PATH))
     knots_out = os.path.join(out_dir, KNOTS_FILE)
     if anchors is not None:
         shutil.copy2(anchors["knots_path"], knots_out)
     elif os.path.exists(knots_out):
         os.remove(knots_out)          # a stale calibration from an earlier package of this pathogen
 
-    print(f"[5/8] Patch metadata.yml")
+    print("[5/8] Patch metadata.yml")
     metadata_notes = build_metadata_yml(df, repo_dir, os.path.join(out_dir, "metadata.yml"))
 
     print(f"[6/8] Emit install.yml (lazyqsar=={_LAZYQSAR_VERSION})")
@@ -1082,7 +1092,7 @@ def main():
         f.write(render_install_yml(new_descriptors))
     print(f"      descriptors: {new_descriptors}")
 
-    print(f"[7/8] Run the model in a staging dir (examples + DrugBank sample), and check it against the pipeline")
+    print("[7/8] Run the model in a staging dir (examples + DrugBank sample), and check it against the pipeline")
     run_output_out = os.path.join(out_dir, "run_output.csv")
     parity = parity_sample(pathogen, anchors is not None)
     pout = generate_run_output(
@@ -1098,7 +1108,7 @@ def main():
     for line in flags:
         print(f"      FLAG: {line}" if not line.startswith("  ") else f"      {line}")
 
-    print(f"[8/8] Write DIFF_SUMMARY.txt + COPY_INSTRUCTIONS.txt")
+    print("[8/8] Write DIFF_SUMMARY.txt + COPY_INSTRUCTIONS.txt")
     diff_text = write_diff_summary(
         path=os.path.join(out_dir, "DIFF_SUMMARY.txt"), pathogen=pathogen, eosXXXX=eosXXXX, new_df=df,
         new_columns=new_columns, anchors=anchors,

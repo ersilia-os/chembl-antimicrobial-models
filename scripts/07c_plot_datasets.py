@@ -24,7 +24,7 @@ from stylia import CategoricalPalette, NamedColors, save_figure
 
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
-from default import RANDOM_SEED  # noqa: E402
+from default import RANDOM_SEED
 
 METADATA_PATH = os.path.join(root, "..", "output", "07_datasets", "07_datasets_metadata.csv")
 PATHOGENS     = os.path.join(root, "..", "config", "pathogens.csv")
@@ -100,7 +100,7 @@ def main():
     color = pal.get(8)[0]
     nc = NamedColors()
 
-    fig, axs = stylia.create_figure(1, 4)
+    _fig, axs = stylia.create_figure(1, 4)
 
     # (a) datasets per pathogen, split by balancing
     ax_a = axs.next()

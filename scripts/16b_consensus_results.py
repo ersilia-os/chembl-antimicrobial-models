@@ -42,17 +42,16 @@ import os
 import sys
 
 import matplotlib.patches as mpatches
-from matplotlib.lines import Line2D
 import numpy as np
 import pandas as pd
 import stylia
+from matplotlib.lines import Line2D
 from stylia import ArticleColors, CategoricalPalette, save_figure
-
 
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
 
-from default import RANDOM_SEED, THRESHOLDS, THRESHOLD_SFXS
+from default import RANDOM_SEED, THRESHOLD_SFXS, THRESHOLDS
 
 REPORTS_PATH  = os.path.join(root, "..", "output", "10_reports", "10_reports.csv")
 # dataset -> (step-12 rank folder with the per-model predictions, name used in the figure title)
@@ -82,14 +81,14 @@ BOX_LINE_WIDTH      = 0.4
 def _plot_col(ax, values, pos, bw, color, rng, marker_fills):
     jitter = pos + rng.uniform(-bw, bw, size=len(values))
     ax.scatter(jitter, values, color=color, s=1, alpha=0.2, lw=0)
-    stats = dict(
-        med=np.median(values),
-        q1=np.percentile(values, 25),
-        q3=np.percentile(values, 75),
-        whislo=np.percentile(values, WHISKER_PERCENTILES[0]),
-        whishi=np.percentile(values, WHISKER_PERCENTILES[1]),
-        fliers=[],
-    )
+    stats = {
+        "med": np.median(values),
+        "q1": np.percentile(values, 25),
+        "q3": np.percentile(values, 75),
+        "whislo": np.percentile(values, WHISKER_PERCENTILES[0]),
+        "whishi": np.percentile(values, WHISKER_PERCENTILES[1]),
+        "fliers": [],
+    }
     bp = ax.bxp([stats], positions=[pos], widths=bw * 2,
                 patch_artist=True, showfliers=False)
     bp["boxes"][0].set_facecolor("none")

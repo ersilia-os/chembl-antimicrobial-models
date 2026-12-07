@@ -179,7 +179,7 @@ def main(pathogens: list | None) -> None:
                 print(f"  Model saved: {model_path}")
             else:
                 print("  Final model exists — skipping")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001  one failing dataset must not stop the whole training run
             print(f"  [ERROR] {pathogen}/{name}: {e} — skipping")
 
     print("\nDone.")

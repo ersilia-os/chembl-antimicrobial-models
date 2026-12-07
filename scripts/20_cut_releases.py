@@ -58,7 +58,7 @@ class ReleaseError(Exception):
 
 
 def _gh(args: list) -> str:
-    res = subprocess.run(["gh", *args], capture_output=True, text=True)
+    res = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
     if res.returncode != 0:
         raise ReleaseError(f"gh {' '.join(args)} failed: {res.stderr.strip()}")
     return res.stdout.strip()
