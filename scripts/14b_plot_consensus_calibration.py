@@ -52,7 +52,7 @@ from stylia import ArticleColors, save_figure
 
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
-from default import RANDOM_SEED  # noqa: E402
+from default import RANDOM_SEED
 
 CONSENSUS_DIR  = os.path.join(root, "..", "output", "14_consensus")
 REPORTS_PATH   = os.path.join(root, "..", "output", "10_reports", "10_reports.csv")
@@ -86,16 +86,16 @@ def _pct_label(fraction: float) -> str:
 
 def _box_stats(arr: np.ndarray) -> dict:
     """Box at the quartiles, whiskers at the 5th and 95th percentiles (as in 10b and 12c)."""
-    return dict(
-        med=np.median(arr),
-        q1=np.percentile(arr, 25),
-        q3=np.percentile(arr, 75),
-        whislo=np.percentile(arr, 5),
-        whishi=np.percentile(arr, 95),
-        fliers=[],
-        min=np.min(arr),
-        max=np.max(arr),
-    )
+    return {
+        "med": np.median(arr),
+        "q1": np.percentile(arr, 25),
+        "q3": np.percentile(arr, 75),
+        "whislo": np.percentile(arr, 5),
+        "whishi": np.percentile(arr, 95),
+        "fliers": [],
+        "min": np.min(arr),
+        "max": np.max(arr),
+    }
 
 
 def _style_boxes(bp) -> None:
@@ -159,7 +159,7 @@ def plot_distributions(ax, data: dict, colors: tuple, rng, legend_labels: tuple,
             if column == 1:
                 ax.text(slot + offset, LABEL_Y, _pct_label(np.mean(values >= DECISION_RANK)),
                         ha="center", va="center", fontsize=5,
-                        bbox=dict(facecolor="white", edgecolor="none", alpha=0.75, pad=0.5))
+                        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.75, "pad": 0.5})
     ax.plot([1 + OFFSETS[0] - HALF_WIDTH, 1 + OFFSETS[-1] + HALF_WIDTH], [DECISION_RANK] * 2,
             lw=0.4, c="k", linestyle="dashed")
     ax.set_xlim([-0.6, 1.6])
@@ -211,7 +211,7 @@ def plot_pathogen(pathogen: str, pathogen_name: str, nc, rng) -> tuple:
               f"Reference library ({len(data['reference'][0]):,} compounds)")
 
     marker_fills = [(q, getattr(nc, name)) for q, name in MARKED_PERCENTILES]
-    fig, axs = stylia.create_figure(1, 2)
+    _fig, axs = stylia.create_figure(1, 2)
     plot_distributions(axs.next(), data, colors, rng, labels,
                        title=f"{pathogen_name} ({n_models} models)", marker_fills=marker_fills)
     rhos = plot_scatter(axs.next(), data, colors, labels)

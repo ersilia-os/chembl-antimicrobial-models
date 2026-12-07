@@ -57,16 +57,14 @@ DESCRIPTORS = ["cddd", "chemeleon", "clamp", "morgan", "rdkit"]
 N_FOLDS = 5
 MIN_AUROC = 0.7  # minimum mean CV AUROC to retain a model in the pipeline
 
-# Model quality weights (script 10a): each ramps linearly from 0 at its floor to 1 at 1.0
-W_AUROC_FLOOR  = 0.7  # w2 — mean CV AUROC
-W_SCREEN_FLOOR = 0.7  # w_screen — screening AUC (LazyQSAR >= 3.6): P(an out-of-fold active
-                      # outranks a molecule of the fixed 50K drug-like reference library)
-
-# The model-level quality weights, as columns of 10_reports.csv. 10a writes them and takes their
-# mean as final_weight; 14 averages them (plus the per-compound cutoff ramp w7) into the consensus
-# weight; 18b ships them. The shipped consensus.py keeps its own literal copy (it runs outside this
-# repo); 18b is to assert that the two are equal.
-QUALITY_WEIGHT_COLS = ["w1", "w2", "w3", "w4", "w5", "w6", "w_screen"]
+# Consensus weights (decided 2026-12-06; see docs/2026-12-06_consensus_lift_logn.md).
+# Per sub-model j and compound i: w_ij = lift_j * log10(1 + n_j) * sqrt(r_ij), with
+#   lift_j = ln(auprc_mean_j / baseline_auprc_mean_j), clipped below at LIFT_CLIP,
+#   n_j    = n_compounds_j (training-set size), r_ij = the sub-model's rank for the compound.
+# The inputs are columns of 10_reports.csv (and of the reports.csv shipped to the Hub). The shipped
+# consensus.py keeps its own literal LIFT_CLIP (it runs outside this repo); 18b checks they are equal.
+LIFT_CLIP = 0.01
+CONSENSUS_WEIGHT_INPUTS = ["auprc_mean", "baseline_auprc_mean", "n_compounds"]
 
 # DrugBank filtering
 MW_CAP = 1000.0
@@ -77,14 +75,13 @@ THRESHOLD_SFXS = ["0.1pct", "1pct", "5pct"]
 
 # Quality check flags (script 17)
 FOLD_UNSTABLE_AUROC_STD = 0.05   # flag models with cross-fold auroc_std above this
-LOW_WEIGHT_THRESHOLD    = 0.3    # flag models with final_weight below this
 
 # Ersilia Hub refresh (scripts 18a, 18b, 19)
 HUB_CLONES_DIR  = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "chembl-models-tmp"))
                                                       # one clone per pathogen, {HUB_CLONES_DIR}/{eosXXXX}, next to this repo
 HUB_URL         = "https://github.com/ersilia-os/{eos_id}.git"   # the remote the existing clones already use
 HUB_BRANCH      = "main"                              # the branch a refresh is committed to and pushed to
-HUB_RUNTIME_ENV = "cam-models-runtime-lq392"        # conda env in which 18b runs the model once (lazyqsar must match the pin in 18b)
+HUB_RUNTIME_ENV = "lazyqsar"                        # conda env in which 18b runs the model once (lazyqsar 3.9.3 and ersilia-pack-utils 0.1.5: must match the pins in 18b)
 
 ERSILIA_MODEL_IDS = {
     "abaumannii":"eos21dr",

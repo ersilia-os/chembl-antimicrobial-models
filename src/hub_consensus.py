@@ -1,4 +1,4 @@
-"""Quality-weighted consensus across the LazyQSAR sub-models of this model, on the rank scale.
+"""Weighted consensus across the LazyQSAR sub-models of this model, on the rank scale.
 
 Shipped to every Ersilia Hub model as model/framework/code/consensus.py. Stand-alone on purpose
 (numpy, pandas and lazyqsar, which the model already needs: it runs inside the Hub model, outside
@@ -16,11 +16,13 @@ p50 / p90 / p99 / p99.9 land on 0.25 / 0.50 / 0.65 / 0.75, the curve has no corn
 the order of molecules is kept. So consensus_score reads like a sub-model's rank: 0.65 is the
 recommended threshold, and about 1% of generic drug-like chemistry reaches it.
 
-The weights:
-- W1..W6 and W_screen are per-sub-model quality weights, from reports.csv.
-- W7 is a per-compound weight that ramps from 0 to 1 above each sub-model's decision_cutoff_rank.
-- The eight are averaged with equal weight into an effective weight per compound and sub-model; the
-  raw consensus is the weighted mean of the ranks.
+The weights (per compound i and sub-model j, with rank r_ij):
+- lift_j = ln(auprc_mean_j / baseline_auprc_mean_j), clipped below at 0.01: how much better than
+  random the sub-model finds actives. From reports.csv.
+- log10(1 + n_j), n_j = n_compounds_j (training-set size): the weight of the evidence, growing slowly
+  so that one very large screen does not dominate. From reports.csv.
+- sqrt(r_ij): a sub-model has somewhat more say on the compounds it ranks high.
+  w_ij = lift_j * log10(1 + n_j) * sqrt(r_ij); the raw consensus is sum_j(w_ij * r_ij) / sum_j(w_ij).
 
 NaN policy: if any sub-model returns NaN for a compound, that compound's consensus_score is NaN (no
 weighting, no averaging). The per-sub-model columns keep the real ranks where prediction succeeded
@@ -34,33 +36,27 @@ import numpy as np
 import pandas as pd
 from lazyqsar.utils.ranking import rank_from_reference
 
-_W_COLS = ["w1", "w2", "w3", "w4", "w5", "w6", "w_screen"]
+_LIFT_CLIP = 0.01  # lower bound of the AUPRC lift; must equal LIFT_CLIP of the pipeline (checked by step 18b)
 _KNOTS_FILE = "consensus_knots.npy"  # in model/checkpoints/: the reference library's raw consensus, sorted
 _KNOTS_SHA256 = None  # baked by step 18b: SHA-256 of that file, so a mismatched file cannot be used
 
 
-def weighted_mean(ranks, w_quality, cutoffs):
-    """Raw consensus of a (n, M) matrix of ranks without NaN: the quality-weighted mean per row.
+def model_weights(reports, model_names):
+    """lift * log10(1 + n_compounds) for each sub-model, read from reports.csv (indexed by model_name)."""
+    rows = reports.loc[list(model_names)]
+    ratio = rows["auprc_mean"].to_numpy(dtype=float) / rows["baseline_auprc_mean"].to_numpy(dtype=float)
+    lift = np.maximum(np.log(ratio), _LIFT_CLIP)
+    return lift * np.log10(1.0 + rows["n_compounds"].to_numpy(dtype=float))
 
-    w_quality: (M, len(_W_COLS)) model-level weights; cutoffs: (M,) decision_cutoff_rank of each model.
+
+def weighted_mean(ranks, a):
+    """Raw consensus of a (n, M) matrix of ranks without NaN, one value per row.
+
+    a: (M,) model weights (lift * log10(1 + n)). Per compound the weight of sub-model j is a_j * sqrt(r_ij),
+    so raw = sum_j(a_j * r_ij**1.5) / (sum_j(a_j * sqrt(r_ij)) + 1e-12); the 1e-12 only guards 0/0.
     """
-    c = np.clip(cutoffs[np.newaxis, :], 0.0, 1.0 - 1e-9)
-    w7 = np.where(ranks <= c, 0.0, (ranks - c) / (1.0 - c))
-
-    n, M = ranks.shape
-    n_w = len(_W_COLS) + 1
-    w_all = np.empty((n, M, n_w))
-    w_all[:, :, :len(_W_COLS)] = w_quality
-    w_all[:, :, len(_W_COLS)] = w7
-    w_eff = np.average(w_all, axis=-1, weights=np.ones(n_w))
-
-    denom = w_eff.sum(axis=1)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        raw = (ranks * w_eff).sum(axis=1) / denom
-    zero = denom == 0.0          # all weights 0 for a compound -> fall back to the plain mean
-    if zero.any():
-        raw[zero] = ranks[zero].mean(axis=1)
-    return raw
+    w = a[np.newaxis, :] * np.sqrt(ranks)
+    return (w * ranks).sum(axis=1) / (w.sum(axis=1) + 1e-12)
 
 
 def load_knots(checkpoints_dir):
@@ -106,15 +102,14 @@ def compute_consensus(R, cols_ordered, model_names, checkpoints_dir):
     knots = load_knots(checkpoints_dir)
 
     reports = pd.read_csv(os.path.join(checkpoints_dir, "reports.csv")).set_index("model_name")
-    w_quality = np.array([reports.loc[m, _W_COLS].values for m in model_names], dtype=float)
-    cutoffs = np.array([reports.loc[m, "decision_cutoff_rank"] for m in model_names], dtype=float)
+    a = model_weights(reports, model_names)
 
     # Compounds with any NaN rank get consensus = NaN; the rest go through the weighting and the
     # rank scale. Splitting like this keeps the NaN policy explicit and avoids invalid-value warnings.
     nan_rows = np.isnan(ranks).any(axis=1)
     consensus = np.full(ranks.shape[0], np.nan)
     if (~nan_rows).any():
-        raw = weighted_mean(ranks[~nan_rows], w_quality, cutoffs)
+        raw = weighted_mean(ranks[~nan_rows], a)
         consensus[~nan_rows] = to_rank_scale(raw, knots)
 
     results = np.round(np.column_stack([consensus, ranks]), 4)

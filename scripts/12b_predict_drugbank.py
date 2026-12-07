@@ -32,14 +32,13 @@ import os
 import sys
 
 import pandas as pd
-
 from lazyqsar.api.classifier_predict import predict as lqsar_predict
 
 ROOT      = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(ROOT, ".."))
 sys.path.append(os.path.join(ROOT, "..", "src"))
 
-from default import PATHOGENS  # noqa: E402
+from default import PATHOGENS
 
 # Point lazyqsar to the project weights directory (mirrors 12a_predict_reference.py / 09_run_models.sh).
 os.environ["HOME"] = os.path.join(REPO_ROOT, "output", "08_weights")

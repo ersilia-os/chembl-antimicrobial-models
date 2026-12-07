@@ -10,7 +10,8 @@ dataset along x):
       actives vs inactives, with the decision_cutoff_rank overlaid as a dotted line.
   (c) Training-set composition (log scale): grouped bars for actives, original
       inactives, and added negatives (proven negatives + any decoy fallback) per dataset.
-  (d) Final aggregate weight bars (mean of w1-w6 and w_screen).
+  (d) Consensus weight share bars: each model's lift * log10(1 + n_compounds), as a % of the
+      pathogen's total (the model-level part of the step-14 consensus weight).
 
 In panels (a) and (d) a lighter bar marks datasets balanced with added negatives.
 
@@ -38,10 +39,9 @@ import stylia
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
-from default import MIN_AUROC, RANDOM_SEED  # noqa: E402
+from default import MIN_AUROC, RANDOM_SEED
 
 REPORT_PATH   = os.path.join(root, "..", "output", "10_reports", "10_reports.csv")
 FOLDS_DIR     = os.path.join(root, "..", "output", "09_reports")
@@ -90,16 +90,16 @@ def _load_oof_rank(pathogen: str, model_name: str):
 
 def _box_stats(arr: np.ndarray) -> dict:
     """Median, quartiles and 5th/95th-percentile whiskers, for ax.bxp."""
-    return dict(
-        med=np.median(arr),
-        q1=np.percentile(arr, 25),
-        q3=np.percentile(arr, 75),
-        whislo=np.percentile(arr, 5),
-        whishi=np.percentile(arr, 95),
-        fliers=[],
-        min=np.min(arr),
-        max=np.max(arr),
-    )
+    return {
+        "med": np.median(arr),
+        "q1": np.percentile(arr, 25),
+        "q3": np.percentile(arr, 75),
+        "whislo": np.percentile(arr, 5),
+        "whishi": np.percentile(arr, 95),
+        "fliers": [],
+        "min": np.min(arr),
+        "max": np.max(arr),
+    }
 
 
 def plot_auroc(ax, report: pd.DataFrame, has_added: list, nc, title: str):
@@ -210,25 +210,27 @@ def plot_composition(ax, report: pd.DataFrame, n_added_all: pd.Series, nc):
 
 
 def plot_weights(ax, report: pd.DataFrame, has_added: list, nc):
-    """(d) Final model weight: the mean of w1-w6 and w_screen."""
+    """(d) Consensus weight share: lift * log10(1 + n_compounds) as a % of the pathogen's total."""
     n = len(report)
-    final_weights = report["final_weight"].tolist()
+    shares = report["consensus_weight_share"].tolist()
     for i in range(n):
         face = nc.get("orchid", lighten=LIGHTEN) if has_added[i] else nc.orchid
-        ax.bar(i, final_weights[i], color=face)
+        ax.bar(i, shares[i], color=face)
     lo = 0.0  # bars start at zero, so their heights are proportional to the weights
-    ticks = list(np.arange(lo, max(final_weights) + 1e-9, 0.1))
+    # about five ticks, at a round step: the shares sum to 100, so their range depends on n
+    step = next((s for s in (1, 2, 5, 10, 20, 25, 50) if max(shares) / s <= 6), 50)
+    ticks = list(np.arange(lo, max(shares) + 1e-9, step))
     if any(has_added):
         _legend_band(
             ax,
             [
-                Patch(facecolor=nc.orchid, label="Model weight"),
+                Patch(facecolor=nc.orchid, label="Consensus weight share"),
                 Patch(facecolor=nc.get("orchid", lighten=LIGHTEN), label="Balanced with added negatives"),
             ],
-            lo=lo, data_hi=max(final_weights), ticks=ticks,
+            lo=lo, data_hi=max(shares), ticks=ticks,
         )
     else:
-        ax.set_ylim([lo, max(final_weights) + 0.05 * (max(final_weights) - lo)])
+        ax.set_ylim([lo, max(shares) + 0.05 * (max(shares) - lo)])
         ax.set_yticks(ticks)
     ax.set_xlim([-0.7, n - 0.3])
     ax.set_xticks(range(n))
@@ -236,7 +238,7 @@ def plot_weights(ax, report: pd.DataFrame, has_added: list, nc):
         ax.set_xticklabels([str(i + 1) if (i + 1) % 5 == 0 else "" for i in range(n)])
     else:
         ax.set_xticklabels([str(i + 1) for i in range(n)])
-    stylia.label(ax, xlabel="Model number", ylabel="Average weight (w1-w6, w_screen)")
+    stylia.label(ax, xlabel="Model number", ylabel="Consensus weight (% of pathogen)")
 
 
 def plot_pathogen(report_pathogen: pd.DataFrame, pathogen: str, pathogen_name: str,
@@ -248,7 +250,7 @@ def plot_pathogen(report_pathogen: pd.DataFrame, pathogen: str, pathogen_name: s
 
     # Default width, but an explicit height: the default canvas is a 3:1 strip, which suits
     # panels side by side and squashes four stacked ones until their y labels collide.
-    fig, axs = stylia.create_figure(4, 1, height=1.0)
+    _fig, axs = stylia.create_figure(4, 1, height=1.0)
     plot_auroc(axs.next(), report, has_added, nc, title=f"{pathogen_name} ({n} model{'s' if n != 1 else ''})")
     plot_oof_ranks(axs.next(), report, pathogen, nc, rng)
     plot_composition(axs.next(), report, n_added_all, nc)

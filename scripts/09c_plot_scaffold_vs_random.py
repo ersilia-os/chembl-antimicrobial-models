@@ -33,7 +33,7 @@ from stylia import CategoricalPalette, save_figure
 
 root = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.join(root, "..", "src"))
-from default import PATHOGENS, RANDOM_SEED  # noqa: E402
+from default import PATHOGENS, RANDOM_SEED
 
 METADATA_PATH  = os.path.join(root, "..", "output", "07_datasets", "07_datasets_metadata.csv")
 REPORTS_09_DIR  = os.path.join(root, "..", "output", "09_reports")
@@ -129,7 +129,7 @@ def plot_delta(df: pd.DataFrame) -> str:
     # Single wide panel (categorical x, 15 pathogens) — omit width/height so stylia
     # uses its default wide sizing, not the square sizing meant for ROC/heatmap-style
     # same-scale x/y panels.
-    fig, axs = stylia.create_figure(1, 1)
+    _fig, axs = stylia.create_figure(1, 1)
     ax = axs.next()
 
     for i, pathogen in enumerate(PATHOGENS):

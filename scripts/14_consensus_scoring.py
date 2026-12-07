@@ -8,10 +8,13 @@ the same way:
 
   1. consensus of the 50,000 REFERENCE molecules   (output/12_reference/rank/{pathogen}.csv)
   2. consensus of the DrugBank compounds           (output/12_drugbank/rank/{pathogen}.csv)
-     Both use the same function and the same weights: quality weights w1..w6 and w_screen from
-     output/10_reports/10_reports.csv, plus the per-compound ramp w7 (0 at or below the model's
-     decision cutoff, rising to 1 at rank 1). weight = mean of the eight terms;
-     consensus = sum_m(rank * weight) / sum_m(weight).
+     Both use the same function and the same weights (decided 2026-12-06, see
+     docs/2026-12-06_consensus_lift_logn.md): for model m and compound i,
+       weight = lift_m * log10(1 + n_m) * sqrt(rank_im),   lift_m = ln(auprc_mean / baseline_auprc_mean) (>= 0.01),
+       n_m = n_compounds, all from output/10_reports/10_reports.csv;
+       consensus = sum_m(rank * weight) / (sum_m(weight) + 1e-12).
+     Up to the 3.9.2 refresh the weight was the mean of seven quality weights (w1..w6, w_screen)
+     and a per-compound cutoff ramp w7; only this step changed, the map below did not.
   3. map the raw consensus to the rank scale with LazyQSAR's smooth rank (`rank_from_reference`),
      using all 50,000 raw reference values as the reference: a value is read as its percentile
      against them and passed through the corner-free curve that sends the reference's p50 / p90 /
@@ -45,8 +48,10 @@ Outputs, one folder per pathogen: output/14_consensus/{pathogen}/
                                   the distribution the scale is defined on, not an independent test.
   anchors.json                    per column: the raw consensus at the four anchors, their bootstrap
                                   standard error (diagnostic only), the hits at the cutoff and the
-                                  change from the old straight-line map; plus a fingerprint of the
-                                  models, weights and cutoffs it was built with. The map's reference
+                                  change from the old straight-line map; plus each model's weight
+                                  inputs (auprc_mean, baseline_auprc_mean, n_compounds), its lift and
+                                  lift * log10(1 + n), and a fingerprint of the models and inputs it was
+                                  built with. The map's reference
                                   is the column's own reference consensus (reference_raw*.csv
                                   holds it, rounded to 6 decimals), so it is not repeated here.
   consensus_knots.npy             the map's reference for the full weighted consensus, unrounded
@@ -81,21 +86,19 @@ os.environ["HOME"] = os.path.join(REPO_ROOT, "output", "08_weights")
 os.environ["LAZYQSAR_HOME"] = os.path.join(REPO_ROOT, "output", "08_weights", ".lazyqsar")
 os.environ.setdefault("LAZYQSAR_REFERENCE_OFFLINE", "1")
 
-import lazyqsar  # noqa: E402
-from lazyqsar.reference import identity  # noqa: E402
-from lazyqsar.reference.manifest import manifest_sha256  # noqa: E402
-from lazyqsar.utils.ranking import DECISION_RANK  # noqa: E402
+import lazyqsar
+from lazyqsar.reference import identity
+from lazyqsar.reference.manifest import manifest_sha256
+from lazyqsar.utils.ranking import DECISION_RANK
 
-import consensus as cs  # noqa: E402  (src/consensus.py)
-from default import QUALITY_WEIGHT_COLS, RANDOM_SEED  # noqa: E402
+import consensus as cs
+from default import CONSENSUS_WEIGHT_INPUTS, LIFT_CLIP, RANDOM_SEED
 
 DEFAULT_DRUGBANK_DIR  = os.path.join(REPO_ROOT, "output", "12_drugbank")
 DEFAULT_REFERENCE_DIR = os.path.join(REPO_ROOT, "output", "12_reference")
 DEFAULT_OUT_DIR       = os.path.join(REPO_ROOT, "output", "14_consensus")
 REPORTS_PATH          = os.path.join(REPO_ROOT, "output", "10_reports", "10_reports.csv")
 
-# How the quality weights and the per-compound ramp w7 combine: equal terms. Change here to reweight.
-W_WEIGHTS   = np.ones(len(QUALITY_WEIGHT_COLS) + 1)
 N_BOOTSTRAP = 200      # resamples of the reference for the anchor standard errors (diagnostic only)
 DECIMALS    = 6        # decimals written to the CSVs; the hit counts use the same rounded values
 SHARE_TOL   = 0.001    # the reference share at rank >= cutoff must be 1% +/- this (a self-check)
@@ -153,16 +156,18 @@ def load_inputs(pathogen: str, drugbank_dir: str, reference_dir: str, reports: p
                          f"reference library ({identity.REFERENCE_ID}), in the same order: the anchors "
                          "would describe the wrong molecules.")
 
-    w_quality = in_reports.loc[models, QUALITY_WEIGHT_COLS].to_numpy(dtype=float)
-    cutoffs   = in_reports.loc[models, "decision_cutoff_rank"].to_numpy(dtype=float)
-    if np.isnan(w_quality).any() or np.isnan(cutoffs).any():
-        raise ValueError(f"[{pathogen}] missing quality weights or cutoffs in 10_reports.csv")
+    weight_inputs = in_reports.loc[models, CONSENSUS_WEIGHT_INPUTS].to_numpy(dtype=float)
+    if np.isnan(weight_inputs).any():
+        raise ValueError(f"[{pathogen}] missing {CONSENSUS_WEIGHT_INPUTS} in 10_reports.csv")
+    if (weight_inputs <= 0).any():
+        raise ValueError(f"[{pathogen}] non-positive {CONSENSUS_WEIGHT_INPUTS} in 10_reports.csv")
+    a = cs.model_weights(*weight_inputs.T)
 
     return {
         "models": models, "smiles": df_db["smiles"], "reference_smiles": df_ref["smiles"],
         "drugbank": df_db[models].to_numpy(dtype=float),
         "reference": df_ref[models].to_numpy(dtype=float),
-        "w_quality": w_quality, "cutoffs": cutoffs, "reference_file": src_ref,
+        "weight_inputs": weight_inputs, "a": a, "reference_file": src_ref,
     }, None
 
 
@@ -181,7 +186,7 @@ def score_variant(inp: dict, weighted: bool, boot_idx: np.ndarray):
 
     def consensus(ranks: np.ndarray, idx: list) -> np.ndarray:
         if weighted:
-            return cs.weighted_consensus(ranks[:, idx], inp["w_quality"][idx], inp["cutoffs"][idx], W_WEIGHTS)
+            return cs.weighted_consensus(ranks[:, idx], inp["a"][idx])
         return cs.plain_consensus(ranks[:, idx])
 
     columns = {d: {"raw": {}, "rank": {}} for d in ("drugbank", "reference")}
@@ -278,12 +283,16 @@ def run(pathogen: str, drugbank_dir: str, reference_dir: str, reports: pd.DataFr
         },
         "models": models,
         "weights": {
-            m: {**{c: float(v) for c, v in zip(QUALITY_WEIGHT_COLS, inp["w_quality"][i])},
-                "decision_cutoff_rank": float(inp["cutoffs"][i])}
-            for i, m in enumerate(models)
+            "formula": cs.CONSENSUS_FORMULA,
+            "definition": "w = lift * log10(1 + n_compounds) * sqrt(rank); lift = max(ln(auprc_mean / baseline_auprc_mean), lift_clip)",
+            "lift_clip": LIFT_CLIP,
+            "models": {
+                m: {**{c: float(v) for c, v in zip(CONSENSUS_WEIGHT_INPUTS, inp["weight_inputs"][i])},
+                    "lift": float(cs.model_lift(*inp["weight_inputs"][i, :2])), "lift_log_n": float(inp["a"][i])}
+                for i, m in enumerate(models)
+            },
         },
-        "w_weights": [float(v) for v in W_WEIGHTS],
-        "weights_fingerprint": cs.weights_fingerprint(models, QUALITY_WEIGHT_COLS, inp["w_quality"], inp["cutoffs"], W_WEIGHTS),
+        "weights_fingerprint": cs.weights_fingerprint(models, CONSENSUS_WEIGHT_INPUTS, inp["weight_inputs"]),
         "weighted": tables_w, "unweighted": tables_uw,
     }
     with open(os.path.join(folder, "anchors.json"), "w") as f:

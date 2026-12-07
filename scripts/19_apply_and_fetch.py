@@ -19,18 +19,21 @@ What this script does:
      exit. This validates metadata.yml schema, runs install.yml end-to-end,
      and executes run.sh once.
   5. `ersilia delete {eosXXXX}` again once the fetch has passed. Each fetched model builds its own
-     conda env (~7 GB, the size of cam-models-runtime-lq392) on the local disk, and dante has room
+     conda env (~7 GB, measured on dante) on the local disk, and dante has room
      for about three; deleting right after the check keeps one at a time, so all 15 pathogens can be
      verified in a row. A failed fetch is left installed, for debugging (step 3 clears it on the
      next attempt).
 Steps 3-5 (and the CONDA_SH requirement) are skipped with --no-fetch, which
-stops after syncing checkpoints and copying artifacts.
+stops after syncing checkpoints and copying artifacts. With --no-checkpoints step 1 copies nothing:
+it only checks that the clone holds exactly the kept sub-models (use it when the models were not
+retrained, e.g. a consensus-only refresh, so no checkpoint is rewritten).
 
 The user (with Claude) then reviews `cd {repo-dir} && git diff`, commits,
 and pushes direct to main on ersilia-os/{eosXXXX}.
 
 Usage (--repo-dir defaults to HUB_CLONES_DIR/{eosXXXX}, the folder 18a fills):
     python scripts/19_apply_and_fetch.py --pathogen abaumannii
+    python scripts/19_apply_and_fetch.py --pathogen abaumannii --no-checkpoints
 
     python scripts/19_apply_and_fetch.py \\
         --pathogen abaumannii \\
@@ -43,6 +46,7 @@ Usage (--repo-dir defaults to HUB_CLONES_DIR/{eosXXXX}, the folder 18a fills):
 """
 
 import argparse
+import csv
 import os
 import shutil
 import subprocess
@@ -77,7 +81,7 @@ _OPTIONAL_COPIES = [
 def _run_in_ersilia_env(cmd):
     """bash -c 'source conda.sh && conda activate ersilia && <cmd>'."""
     full = f"source {CONDA_SH} && conda activate {ERSILIA_ENV} && {cmd}"
-    return subprocess.run(["bash", "-c", full], text=True)
+    return subprocess.run(["bash", "-c", full], text=True, check=False)
 
 
 def main():
@@ -89,6 +93,9 @@ def main():
     p.add_argument("--no-fetch", action="store_true",
                    help="Skip `ersilia delete`/`ersilia fetch` validation; "
                         "only sync checkpoints and copy artifacts.")
+    p.add_argument("--no-checkpoints", action="store_true",
+                   help="Do not copy the sub-model checkpoints (when the models were not retrained): only "
+                        "check that the clone holds exactly the kept sub-models, then copy the artifacts.")
     args = p.parse_args()
 
     pathogen = args.pathogen
@@ -118,41 +125,52 @@ def main():
             f"--repo-dir {repo_dir} first."
         )
 
-    print(f"[1/{total_steps}] sync kept-only checkpoints -> {repo_dir}/model/checkpoints/models/")
-    # Only sync the sub-models that survived AUROC filtering (those in
-    # reports.csv). Without this filter, checkpoints for filtered-out
-    # sub-models would bloat the published repo even though main.py never
-    # loads them (it reads MODEL_NAMES from run_columns.csv, which has only
-    # the kept set).
-    import csv as _csv
-    with open(os.path.join(pkg, "reports.csv")) as f:
-        pkg_rows = list(_csv.DictReader(f))
-    kept = sorted({r["model_name"] for r in pkg_rows})
-    orig_of = {r["model_name"]: r["original_name"] for r in pkg_rows}
-    src_root = os.path.join(MODELS_DIR, pathogen)
-    dst_root = os.path.join(repo_dir, "model", "checkpoints", "models")
-    os.makedirs(dst_root, exist_ok=True)
-    # Drop any dst sub-dir not in `kept` (this covers both filtered-out
-    # sub-models and ones removed by retraining).
-    dropped = sorted(set(os.listdir(dst_root)) - set(kept))
-    for sub in dropped:
-        shutil.rmtree(os.path.join(dst_root, sub))
-    if dropped:
-        print(f"      dropped {len(dropped)}: {dropped}")
-    # Mirror each kept sub-model from source. `rsync -a --delete` per-dir
-    # gives byte-identical contents and prunes stale files within a sub-dir.
-    # orig_of[sub] is reports.csv's original_name -- the on-disk checkpoint dir
-    # name under output/09_models/, copied there verbatim by 18b.
-    for sub in kept:
-        src = os.path.join(src_root, orig_of[sub]) + "/"
-        if not os.path.isdir(src_root) or not os.path.isdir(src.rstrip("/")):
-            sys.exit(f"FAIL: no source checkpoint dir for sub-model '{sub}' at {src}.")
-        dst = os.path.join(dst_root, sub) + "/"
-        os.makedirs(dst, exist_ok=True)
-        res = subprocess.run(["rsync", "-a", "--delete", src, dst])
-        if res.returncode != 0:
-            sys.exit(f"FAIL: rsync sub-model '{sub}' exit {res.returncode}.")
-    print(f"      {len(kept)} sub-models synced")
+    if args.no_checkpoints:
+        print(f"[1/{total_steps}] checkpoints not copied (--no-checkpoints); checking the clone holds the kept sub-models")
+        with open(os.path.join(pkg, "reports.csv")) as f:
+            kept = {r["model_name"] for r in csv.DictReader(f)}
+        dst_root = os.path.join(repo_dir, "model", "checkpoints", "models")
+        present = set(os.listdir(dst_root)) if os.path.isdir(dst_root) else set()
+        if present != kept:
+            sys.exit(f"FAIL: the clone's sub-models differ from the package's (only in clone: {sorted(present - kept)}; "
+                     f"missing: {sorted(kept - present)}). Run without --no-checkpoints.")
+        print(f"      {len(kept)} sub-models present, unchanged")
+    else:
+        print(f"[1/{total_steps}] sync kept-only checkpoints -> {repo_dir}/model/checkpoints/models/")
+        # Only sync the sub-models that survived AUROC filtering (those in
+        # reports.csv). Without this filter, checkpoints for filtered-out
+        # sub-models would bloat the published repo even though main.py never
+        # loads them (it reads MODEL_NAMES from run_columns.csv, which has only
+        # the kept set).
+        with open(os.path.join(pkg, "reports.csv")) as f:
+            pkg_rows = list(csv.DictReader(f))
+        kept = sorted({r["model_name"] for r in pkg_rows})
+        orig_of = {r["model_name"]: r["original_name"] for r in pkg_rows}
+        src_root = os.path.join(MODELS_DIR, pathogen)
+        dst_root = os.path.join(repo_dir, "model", "checkpoints", "models")
+        os.makedirs(dst_root, exist_ok=True)
+        # Drop any dst sub-dir not in `kept` (this covers both filtered-out
+        # sub-models and ones removed by retraining).
+        dropped = sorted(set(os.listdir(dst_root)) - set(kept))
+        for sub in dropped:
+            shutil.rmtree(os.path.join(dst_root, sub))
+        if dropped:
+            print(f"      dropped {len(dropped)}: {dropped}")
+        # Mirror each kept sub-model from source. `rsync -a --delete` per-dir
+        # gives byte-identical contents and prunes stale files within a sub-dir.
+        # orig_of[sub] is reports.csv's original_name -- the on-disk checkpoint dir
+        # name under output/09_models/, copied there verbatim by 18b.
+        for sub in kept:
+            src = os.path.join(src_root, orig_of[sub]) + "/"
+            if not os.path.isdir(src_root) or not os.path.isdir(src.rstrip("/")):
+                sys.exit(f"FAIL: no source checkpoint dir for sub-model '{sub}' at {src}.")
+            dst = os.path.join(dst_root, sub) + "/"
+            os.makedirs(dst, exist_ok=True)
+            res = subprocess.run(["rsync", "-a", "--delete", src, dst], check=False)
+            if res.returncode != 0:
+                sys.exit(f"FAIL: rsync sub-model '{sub}' exit {res.returncode}.")
+        print(f"      {len(kept)} sub-models synced")
+
 
     print(f"[2/{total_steps}] copy 6 artifacts from {pkg}/")
     for src_name, dst_rel in _FILE_COPIES:
@@ -190,14 +208,14 @@ def main():
     print("=" * 60)
     if args.no_fetch:
         print(f"DONE: checkpoints synced and artifacts copied to {repo_dir}.")
-        print(f"ersilia fetch validation was skipped (--no-fetch).")
+        print("ersilia fetch validation was skipped (--no-fetch).")
     else:
         print(f"PASS: {eosXXXX} fetched from {repo_dir}, then deleted again to free local disk.")
-    print(f"Next, review and ship:")
+    print("Next, review and ship:")
     print(f"  cd {repo_dir}")
-    print(f"  git diff")
+    print("  git diff")
     print(f"  git add -A && git commit -m 'Refresh checkpoints for {pathogen}'")
-    print(f"  git push origin main")
+    print("  git push origin main")
 
 
 if __name__ == "__main__":

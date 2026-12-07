@@ -16,7 +16,6 @@ import pandas as pd
 import stylia
 from stylia import CategoricalPalette, save_figure
 
-
 root = os.path.dirname(os.path.abspath(__file__))
 
 CHEMBL_PATH  = os.path.join(root, "..", "data", "processed", "chembl",
@@ -104,7 +103,7 @@ def main():
     chembl_color  = pal.get(8)[0]
     pubchem_color = pal.get(8)[7]  # distinct from type_colors (indices 0-3 below)
 
-    fig, axs = stylia.create_figure(1, 4)
+    _fig, axs = stylia.create_figure(1, 4)
 
     ax_a = axs.next()
     y = counts["pathogen"].map(pathogen_to_y).to_numpy()
